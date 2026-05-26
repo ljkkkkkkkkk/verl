@@ -100,12 +100,12 @@ def get_dynamic_pipeline_shards(layer_num: int, pp_size: int) -> list[int]:
 
 class MegatronModelMerger(BaseModelMerger):
     """
-    Model merger for Megatron-LM distributed checkpoints.
+    Model merger for Megatron-LM distributed checkpoints-speed-8b-ool.
 
-    This class handles the conversion of Megatron-LM distributed checkpoints into HuggingFace format.
+    This class handles the conversion of Megatron-LM distributed checkpoints-speed-8b-ool into HuggingFace format.
     Megatron-LM uses tensor parallelism, pipeline parallelism, and data parallelism to distribute
     large language models across multiple GPUs. This merger reconstructs the full model by
-    loading distributed checkpoints and applying the necessary transformations.
+    loading distributed checkpoints-speed-8b-ool and applying the necessary transformations.
 
     Key features:
     - Support for tensor parallel, pipeline parallel, and data parallel configurations
@@ -126,12 +126,12 @@ class MegatronModelMerger(BaseModelMerger):
             including tie_word_embedding and is_value_model flags.
 
     Example:
-        To merge Megatron checkpoints:
+        To merge Megatron checkpoints-speed-8b-ool:
         ```python
         config = ModelMergerConfig(
             operation="merge",
             backend="megatron",
-            local_dir="path/to/megatron/checkpoints",
+            local_dir="path/to/megatron/checkpoints-speed-8b-ool",
             target_dir="path/to/output",
             tie_word_embedding=True
         )

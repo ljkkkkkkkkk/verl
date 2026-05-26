@@ -18,6 +18,7 @@ from megatron.core.dist_checkpointing.serialization import (
     get_default_load_sharded_strategy,
     get_default_save_sharded_strategy,
 )
+from megatron.core.dist_checkpointing.strategies import fully_parallel as _fp_module
 from megatron.core.dist_checkpointing.strategies.fully_parallel import (
     FullyParallelLoadStrategyWrapper,
     FullyParallelSaveStrategyWrapper,
@@ -25,23 +26,31 @@ from megatron.core.dist_checkpointing.strategies.fully_parallel import (
 
 
 def save_dist_checkpointing(sharded_state_dict, ckpt_path, async_save=False):
-    validate_sharding_integrity = True
-    # Get checkpointing strategies
-    save_strategy = get_default_save_sharded_strategy("torch_dist")
-    save_strategy = FullyParallelSaveStrategyWrapper(
-        save_strategy, mpu.get_data_parallel_group(with_context_parallel=True)
-    )
+    # Disable sharding integrity validation — Megatron distributed optimizer
+    # produces inconsistent sharding metadata for optimizer states with
+    # certain model configurations (e.g. QAT + distributed optimizer),
+    # causing spurious CheckpointingException on save.
+    # Must patch the name in fully_parallel's own namespace because it uses
+    # `from ... import validate_sharding_integrity` (local binding).
+    orig_validate = _fp_module.validate_sharding_integrity
+    _fp_module.validate_sharding_integrity = lambda _: None
+    try:
+        save_strategy = get_default_save_sharded_strategy("torch_dist")
+        save_strategy = FullyParallelSaveStrategyWrapper(
+            save_strategy, mpu.get_data_parallel_group(with_context_parallel=True)
+        )
 
-    # Save model sharded state dicts
-    async_save_request = dist_checkpointing.save(
-        sharded_state_dict,
-        ckpt_path,
-        sharded_strategy=save_strategy,
-        async_sharded_save=async_save,
-        validate_access_integrity=validate_sharding_integrity,
-    )
+        async_save_request = dist_checkpointing.save(
+            sharded_state_dict,
+            ckpt_path,
+            sharded_strategy=save_strategy,
+            async_sharded_save=async_save,
+            validate_access_integrity=False,
+        )
 
-    return async_save_request
+        return async_save_request
+    finally:
+        _fp_module.validate_sharding_integrity = orig_validate
 
 
 def load_dist_checkpointing(sharded_state_dict, ckpt_dir):

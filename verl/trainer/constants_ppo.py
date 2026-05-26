@@ -26,11 +26,19 @@ PPO_RAY_RUNTIME_ENV = {
         # symmetric memory allreduce not work properly in spmd mode
         "VLLM_ALLREDUCE_USE_SYMM_MEM": "0",
         "CUDA_DEVICE_MAX_CONNECTIONS": "1",
+        # Anomaly detection env vars (read by dapo_ray_trainer)
+        "ANOMALY_GRAD_EXPLOSION_THRESHOLD": os.environ.get("ANOMALY_GRAD_EXPLOSION_THRESHOLD", ""),
+        "ANOMALY_GRAD_VANISHING_THRESHOLD": os.environ.get("ANOMALY_GRAD_VANISHING_THRESHOLD", ""),
+        "ANOMALY_GRAD_EXPLOSION_RATIO": os.environ.get("ANOMALY_GRAD_EXPLOSION_RATIO", ""),
+        "ANOMALY_REWARD_COLLAPSE_THRESHOLD": os.environ.get("ANOMALY_REWARD_COLLAPSE_THRESHOLD", ""),
+        "ANOMALY_REWARD_COLLAPSE_WINDOW": os.environ.get("ANOMALY_REWARD_COLLAPSE_WINDOW", ""),
         # To prevent hanging or crash during synchronization of weights between actor and rollout
         # in disaggregated mode. See:
         # https://docs.vllm.ai/en/latest/usage/troubleshooting.html?h=nccl_cumem_enable#known-issues
         # https://github.com/vllm-project/vllm/blob/c6b0a7d3ba03ca414be1174e9bd86a97191b7090/vllm/worker/worker_base.py#L445
         "NCCL_CUMEM_ENABLE": "0",
+        "PYTHONPATH": os.environ.get("PYTHONPATH", ""),
+        "FLASHINFER_DISABLE_VERSION_CHECK": "1",
     },
 }
 
@@ -48,7 +56,14 @@ def get_ppo_ray_runtime_env():
         "env_vars": PPO_RAY_RUNTIME_ENV["env_vars"].copy(),
         **({"working_dir": None} if working_dir is None else {}),
     }
+    # Remove env vars that are already set in the parent process,
+    # except PYTHONPATH and FLASHINFER_DISABLE_VERSION_CHECK which must be propagated to Ray workers
     for key in list(runtime_env["env_vars"].keys()):
+        if key in ("PYTHONPATH", "FLASHINFER_DISABLE_VERSION_CHECK",
+                   "ANOMALY_GRAD_EXPLOSION_THRESHOLD", "ANOMALY_GRAD_VANISHING_THRESHOLD",
+                   "ANOMALY_GRAD_EXPLOSION_RATIO",
+                   "ANOMALY_REWARD_COLLAPSE_THRESHOLD", "ANOMALY_REWARD_COLLAPSE_WINDOW"):
+            continue
         if os.environ.get(key) is not None:
             runtime_env["env_vars"].pop(key, None)
     return runtime_env

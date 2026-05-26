@@ -57,7 +57,7 @@ optim:
 ulysses_sequence_parallel_size: 1
 use_remove_padding: False
 trainer:
-  default_local_dir: checkpoints/${trainer.project_name}/${trainer.experiment_name}
+  default_local_dir: checkpoints-speed-8b-ool/${trainer.project_name}/${trainer.experiment_name}
   default_hdfs_dir: null
   project_name: gsm8k-sft
   experiment_name: test
@@ -69,7 +69,7 @@ trainer:
   test_freq: -1
   nnodes: 1
   n_gpus_per_node: 8
-  max_ckpt_to_keep: null  # Maximum number of checkpoints to keep, set to null to keep all
+  max_ckpt_to_keep: null  # Maximum number of checkpoints-speed-8b-ool to keep, set to null to keep all
 
   # Resume mode: "auto", "disable", or "resume_path"
   # "auto": resume from last checkpoint if available
@@ -82,7 +82,7 @@ trainer:
 
   # Checkpoint configuration
   checkpoint:
-    # What to include in saved checkpoints
+    # What to include in saved checkpoints-speed-8b-ool
     # with 'hf_model' you can save whole model as hf format, now only use sharded model checkpoint to save space
     save_contents: ["model", "optimizer", "extra"]
 

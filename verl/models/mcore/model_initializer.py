@@ -39,12 +39,15 @@ class BaseModelInitializer(ABC):
         pass
 
     def get_rope_scaling_args(self) -> dict:
-        """Get rope scaling args."""
+        """Get rope scaling args, supporting linear interpolation and YaRN."""
         rope_scaling_args = {}
-        if "rope_scaling" in self.hf_config:
-            if self.hf_config.rope_scaling is not None:
-                # assert self.hf_config.rope_scaling["type"] == "linear", "only linear scaling is supported for now"
-                rope_scaling_args["seq_len_interpolation_factor"] = self.hf_config.rope_scaling["factor"]
+        if "rope_scaling" in self.hf_config and self.hf_config.rope_scaling is not None:
+            rs = self.hf_config.rope_scaling
+            rope_type = rs.get("rope_type", rs.get("type", "linear"))
+            if rope_type == "yarn":
+                rope_scaling_args["position_embedding_type"] = "yarn"
+            else:
+                rope_scaling_args["seq_len_interpolation_factor"] = rs["factor"]
         return rope_scaling_args
 
     def initialize(
@@ -71,6 +74,7 @@ class BaseModelInitializer(ABC):
         transformer_layer_spec = self.get_transformer_layer_spec(vp_stage=vp_stage)
         rope_scaling_args = self.get_rope_scaling_args()
         mtp_block_spec = extra_kwargs.get("mtp_block_spec", None)
+        position_embedding_type = rope_scaling_args.pop("position_embedding_type", "rope")
         model = GPTModel(
             config=self.tfconfig,
             transformer_layer_spec=transformer_layer_spec,
@@ -79,7 +83,7 @@ class BaseModelInitializer(ABC):
             pre_process=pre_process,
             post_process=post_process,
             share_embeddings_and_output_weights=share_embeddings_and_output_weights,
-            position_embedding_type="rope",
+            position_embedding_type=position_embedding_type,
             rotary_base=self.hf_config.rope_theta,
             **rope_scaling_args,
             mtp_block_spec=mtp_block_spec,

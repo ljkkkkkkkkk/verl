@@ -852,7 +852,7 @@ class ActorRolloutRefWorker(Worker, DistProfilerExtension):
 
         if not self._is_actor and self._is_rollout:
             # If ActorRolloutRefWorker is initialized as a standalone rollout,
-            # create a checkpoint manager for FSDP model to allow loading FSDP checkpoints for rollout.
+            # create a checkpoint manager for FSDP model to allow loading FSDP checkpoints-speed-8b-ool for rollout.
 
             checkpoint_contents = OmegaConf.create({"load_contents": ["model"], "save_contents": []})
             self.checkpoint_manager = FSDPCheckpointManager(

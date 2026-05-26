@@ -563,9 +563,14 @@ def get_parallel_gptmodel_from_config(
     assert tfconfig.normalization == "RMSNorm", "only RMSNorm is supported for now"
     transformer_layer_spec = get_gpt_decoder_block_spec(tfconfig, use_transformer_engine=use_te)
     rope_scaling_args = {}
+    position_embedding_type = "rope"
     if hf_config.rope_scaling is not None:
-        assert hf_config.rope_scaling["type"] == "linear", "only linear scaling is supported for now"
-        rope_scaling_args["seq_len_interpolation_factor"] = hf_config.rope_scaling["factor"]
+        rs = hf_config.rope_scaling
+        rope_type = rs.get("rope_type", rs.get("type", "linear"))
+        if rope_type == "yarn":
+            position_embedding_type = "yarn"
+        else:
+            rope_scaling_args["seq_len_interpolation_factor"] = rs["factor"]
     parallel_model = GPTModel(
         config=tfconfig,
         transformer_layer_spec=transformer_layer_spec,
@@ -574,7 +579,7 @@ def get_parallel_gptmodel_from_config(
         pre_process=pre_process,
         post_process=post_process,
         share_embeddings_and_output_weights=share_embeddings_and_output_weights,
-        position_embedding_type="rope",
+        position_embedding_type=position_embedding_type,
         rotary_base=hf_config.rope_theta,
         **rope_scaling_args,
     )

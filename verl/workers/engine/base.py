@@ -173,7 +173,7 @@ class BaseEngine:
             local_path: Local filesystem path to save checkpoint.
             hdfs_path: Optional HDFS path to copy checkpoint.
             global_step: Integer training step number for naming.
-            max_ckpt_to_keep: Maximum number of recent checkpoints to retain.
+            max_ckpt_to_keep: Maximum number of recent checkpoints-speed-8b-ool to retain.
             **kwargs: Arbitrary keyword arguments.
         """
         raise NotImplementedError

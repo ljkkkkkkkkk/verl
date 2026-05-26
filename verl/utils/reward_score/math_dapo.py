@@ -156,8 +156,10 @@ def normalize_final_answer(final_answer: str) -> str:
     final_answer = final_answer.replace("$", "")
 
     # Normalize numbers
-    if final_answer.replace(",", "").isdigit():
+    if final_answer.replace(",", "").isdecimal():
         final_answer = final_answer.replace(",", "")
+        # Remove leading zeros (e.g., "025" -> "25"), but keep "0" as "0"
+        final_answer = str(int(final_answer))
 
     return final_answer.strip()
 
@@ -176,9 +178,14 @@ def is_correct_minerva(
     Returns:
         Tuple of (is_correct, normalized_prediction)
     """
-    # Extract answer from solution
-    match = re.findall(answer_pattern, solution_str)
-    extracted_answer = match[-1] if match else "[INVALID]"
+    # Try extracting from \boxed{} first (common in math problems)
+    boxed_answer = last_boxed_only_string(solution_str)
+    if boxed_answer is not None:
+        extracted_answer = remove_boxed(boxed_answer)
+    else:
+        # Fallback to regex pattern (e.g., "Answer: ...")
+        match = re.findall(answer_pattern, solution_str)
+        extracted_answer = match[-1] if match else "[INVALID]"
     pred = normalize_final_answer(extracted_answer)
 
     # Process ground truth

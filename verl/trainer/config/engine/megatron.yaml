@@ -62,11 +62,11 @@ override_transformer_config:
   recompute_modules: ["core_attn"]
 
   # 'uniform', 'block'
-  # 'uniform' divides the total number of transformer layers and checkpoints the input activation of each chunk
-  # 'block' checkpoints the specified number of layers per pipeline stage at the specified granularity
+  # 'uniform' divides the total number of transformer layers and checkpoints-speed-8b-ool the input activation of each chunk
+  # 'block' checkpoints-speed-8b-ool the specified number of layers per pipeline stage at the specified granularity
   recompute_method: null
 
-  # 'full' will checkpoint the entire transformer layer and 'selective' only checkpoints memory intensive part of attention
+  # 'full' will checkpoint the entire transformer layer and 'selective' only checkpoints-speed-8b-ool memory intensive part of attention
   recompute_num_layers: null
 
   # Attention backend to use (flash,fused,unfused,local,auto). Defaults to auto in mcore, flash in verl
@@ -88,3 +88,22 @@ forward_only: False
 
 # Mixed precision training param dtype
 dtype: bfloat16 # ["bfloat16", "float16"]
+
+# QAT (Quantization-Aware Training) configuration
+qat:
+  _target_: verl.workers.config.QATEngineConfig
+  # Whether to enable QAT
+  enable: false
+  # Quantization mode: "w4a16" (weight-only FP4), "w4a4" (weight + activation FP4), or "w8a8" (FP8 W8A8)
+  mode: "w4a16"
+  # Group size for blockwise quantization (NVFP4 requires 16)
+  group_size: 16
+  # Module name patterns to exclude from quantization
+  ignore_patterns:
+    - "lm_head"
+    - "embed_tokens"
+    - "re:.*mlp.gate$"
+  # Activation observer strategy (W4A4 only): "static_minmax", "memoryless_minmax", "minmax"
+  activation_observer: "static_minmax"
+  # Path to quantization config JSON for vLLM weight export
+  quantization_config_path: null

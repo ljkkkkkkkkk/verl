@@ -109,7 +109,7 @@ checkpoint:
   # Target dataclass for this configuration
   _target_: verl.trainer.config.CheckpointConfig
 
-  # What to include in saved checkpoints
+  # What to include in saved checkpoints-speed-8b-ool
   # with 'hf_model' you can save whole model as hf format, now only use sharded model checkpoint to save space
   save_contents: ['model', 'optimizer', 'extra']
 
@@ -117,7 +117,7 @@ checkpoint:
   # .xxx refers to the local variable xxx from the same level of hierarchy similar to python pkg
   load_contents: ${.save_contents}
 
-  # Whether to save checkpoints asynchronously. Only effective for Megatron as of now.
+  # Whether to save checkpoints-speed-8b-ool asynchronously. Only effective for Megatron as of now.
   async_save: False
 
 # optimizer configs

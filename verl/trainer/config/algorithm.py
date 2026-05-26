@@ -49,11 +49,25 @@ class FilterGroupsConfig(BaseConfig):
         enable (bool): Whether to enable filter groups.
         metric (Optional[str]): Metric to use for filtering: "acc", "score", "seq_reward", "seq_final_reward", etc.
         max_num_gen_batches (int): Non-positive values mean no upper limit.
+        prune_solved_prompts (bool): Permanently remove prompts that are consistently all-correct.
+        pruning_interval (int): Check every N steps for prompts to prune.
+        pruning_min_correct_ratio (float): Minimum ratio of "all rollouts correct" to mark as solved (0.0-1.0).
+        prune_by_accuracy (bool): Enable cumulative accuracy-based pruning. Tracks correct/total per prompt
+            across all rollouts, prunes at epoch boundaries when accuracy > threshold.
+        pruning_accuracy_threshold (float): Cumulative accuracy threshold for pruning (0.0-1.0). Default 0.9.
+        offline_accuracy_path (Optional[str]): Path to JSON file with initial per-prompt accuracy for seeding
+            cumulative tracking. Format: {"idx": [correct, total], ...}.
     """
 
     enable: bool = False
     metric: Optional[str] = None
     max_num_gen_batches: int = 0
+    prune_solved_prompts: bool = False
+    pruning_interval: int = 10
+    pruning_min_correct_ratio: float = 0.8
+    prune_by_accuracy: bool = False
+    pruning_accuracy_threshold: float = 0.9
+    offline_accuracy_path: Optional[str] = None
 
 
 @dataclass
@@ -64,7 +78,7 @@ class RolloutCorrectionConfig(BaseConfig):
 
     Rollout Correction handles off-policiness from multiple sources:
     1. Policy mismatch: Rollout policy (e.g., vLLM BF16) vs Training policy (e.g., FSDP FP32)
-    2. Model update staleness: Rollout data collected from older policy checkpoints
+    2. Model update staleness: Rollout data collected from older policy checkpoints-speed-8b-ool
     3. General off-policy scenarios: Any distribution shift between data collection and training
 
     For more details, see:

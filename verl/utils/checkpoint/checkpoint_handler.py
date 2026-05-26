@@ -93,7 +93,7 @@ class CheckpointHandler:
         if self.rank == 0:
             print(f"Saving checkpoint to: {local_global_step_folder}")
 
-        # Get max checkpoints to keep
+        # Get max checkpoints-speed-8b-ool to keep
         max_ckpt_to_keep = self.max_ckpt_to_keep
 
         # Use checkpoint manager to save

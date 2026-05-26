@@ -687,6 +687,27 @@ class ActorRolloutRefWorker(MegatronWorker, DistProfilerExtension):
                 self.layer_name_mapping,
             )
 
+        # QAT: export quantized weights for w4a16/w4a4 modes (training + fake-quant path)
+        qat_config = self.config.actor.megatron.get("qat", None)
+        if qat_config and getattr(qat_config, "mode", None) in ["w4a16", "w4a4"]:
+            from verl.utils.modelopt import export_qat_weights
+
+            logger.info(f"Exporting QAT weights in rollout_mode for mode={qat_config.mode}")
+            per_tensor_param = export_qat_weights(
+                per_tensor_param,
+                self.actor.actor_module,
+                qat_config.mode,
+                self.bridge,
+            )
+        # Inference-only NVFP4: quantize BF16 weights to NVFP4 on-the-fly for vLLM modelopt rollout
+        elif qat_config and getattr(qat_config, "mode", None) == "infer_nvfp4":
+            from verl.utils.modelopt.bf16_to_nvfp4 import Bf16ToNvfp4Exporter
+
+            ignore = list(getattr(qat_config, "ignore_patterns", None) or [])
+            group_size = getattr(qat_config, "group_size", 16)
+            exporter = Bf16ToNvfp4Exporter(ignore_patterns=ignore, group_size=group_size)
+            per_tensor_param = exporter.wrap_iterator(per_tensor_param)
+
         if self.config.rollout.free_cache_engine:
             await self.rollout.resume(tags=["weights"])
         await self.rollout.update_weights(per_tensor_param)
@@ -903,12 +924,22 @@ class ActorRolloutRefWorker(MegatronWorker, DistProfilerExtension):
         pass
 
     @register(dispatch_mode=Dispatch.ONE_TO_ALL)
-    def save_checkpoint(self, checkpoint_path, hdfs_path=None, global_step=0, max_ckpt_to_keep=None):
+    def save_checkpoint(self, checkpoint_path, hdfs_path=None, global_step=0, max_ckpt_to_keep=None, save_optimizer=True):
         if self._is_offload_param:
             load_megatron_model_to_gpu(self.actor_module)
-        self.checkpoint_mananager.save_checkpoint(
-            local_path=checkpoint_path, hdfs_path=hdfs_path, global_step=global_step, max_ckpt_to_keep=max_ckpt_to_keep
-        )
+        # Temporarily modify checkpoint_save_contents to skip optimizer if requested
+        if not save_optimizer and "optimizer" in self.checkpoint_mananager.checkpoint_save_contents:
+            self.checkpoint_mananager.checkpoint_save_contents.remove("optimizer")
+            _restore_optimizer = True
+        else:
+            _restore_optimizer = False
+        try:
+            self.checkpoint_mananager.save_checkpoint(
+                local_path=checkpoint_path, hdfs_path=hdfs_path, global_step=global_step, max_ckpt_to_keep=max_ckpt_to_keep
+            )
+        finally:
+            if _restore_optimizer:
+                self.checkpoint_mananager.checkpoint_save_contents.append("optimizer")
         torch.distributed.barrier()
         if self._is_offload_param:
             offload_megatron_model_to_cpu(self.actor_module)

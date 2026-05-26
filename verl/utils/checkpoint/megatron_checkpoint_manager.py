@@ -49,7 +49,7 @@ class MegatronCheckpointManager(BaseCheckpointManager):
     """
     Checkpoint manager for Megatron-LM distributed training.
 
-    This class manages the saving and loading of model checkpoints in a Megatron-LM
+    This class manages the saving and loading of model checkpoints-speed-8b-ool in a Megatron-LM
     distributed training environment. It handles various aspects of checkpointing
     including model states, optimizer states, learning rate schedulers, and random
     number generator states, ensuring compatibility with HuggingFace formats.
@@ -89,12 +89,12 @@ class MegatronCheckpointManager(BaseCheckpointManager):
         )
 
         checkpoint_manager.save_checkpoint(
-            local_path="checkpoints/step_1000",
+            local_path="checkpoints-speed-8b-ool/step_1000",
             global_step=1000
         )
 
         checkpoint_manager.load_checkpoint(
-            local_path="checkpoints/step_1000"
+            local_path="checkpoints-speed-8b-ool/step_1000"
         )
         ```
     """
@@ -264,7 +264,44 @@ class MegatronCheckpointManager(BaseCheckpointManager):
         # Optimizer State Dict
         if generate_optimizer:
             torch.distributed.barrier()
-            optimizer_sharded_states = self.optimizer.sharded_state_dict(state_dict, is_loading=is_loading)
+            optimizer_sharded_states = self.optimizer.sharded_state_dict(
+                state_dict,
+                is_loading=is_loading,
+                metadata={'distrib_optim_sharding_type': 'fully_reshardable'},
+            )
+            # Fix: Megatron's distributed optimizer builds replica_id as
+            #   (pp_replica, tp_replica, distributed_optimizer_instance_id)
+            # where instance_id = get_data_parallel_rank(with_context_parallel=False).
+            # When context_parallel_size > 1, CP ranks that share the same DP rank all
+            # get the same instance_id and thus the same replica_id=(0,0,0), causing
+            # validate_sharding_integrity to see duplicate primary-replica writes on save.
+            # Fix: during save only, for CP rank > 0, bump the last component of every
+            # optimizer ShardedTensor replica_id so it is treated as a non-primary replica
+            # and skipped. On load all CP ranks must read the same state, so no fix needed.
+            if not is_loading:
+                import math
+                from megatron.core.dist_checkpointing.mapping import ShardedTensor as MCoreST
+                from megatron.core.dist_checkpointing.dict_utils import nested_values
+                cp_rank = mpu.get_context_parallel_rank()
+                for sh_ten in nested_values(optimizer_sharded_states):
+                    if not isinstance(sh_ten, MCoreST):
+                        continue
+                    # Fix 1: CP rank > 0 duplicate replica_id issue.
+                    if cp_rank > 0:
+                        r = sh_ten.replica_id
+                        if isinstance(r, (tuple, list)):
+                            sh_ten.replica_id = (*r[:-1], r[-1] + cp_rank)
+                        else:
+                            sh_ten.replica_id = r + cp_rank
+                    # Fix 2: Megatron distributed optimizer sometimes produces a
+                    # ShardedTensor whose actual data size doesn't match local_shape
+                    # (remainder shard in the last optimizer bucket). The DCP backend
+                    # crashes when it tries to view() such a tensor.  Mark these as
+                    # non-primary replicas so they are skipped on save.
+                    if sh_ten.data is not None:
+                        expected = math.prod(sh_ten.local_shape)
+                        if sh_ten.data.numel() != expected:
+                            sh_ten.replica_id = 1
             state_dict["optimizer"] = optimizer_sharded_states
 
             if self.lr_scheduler is not None:

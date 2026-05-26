@@ -13,7 +13,9 @@
 __pycache__/
 *.py[cod]
 *$py.class
-dataset/*
+# dataset large files (keep download scripts and .gitkeep)
+dataset/*.parquet
+dataset/*.jsonl
 tensorflow/my_graph/*
 .idea/
 # C extensions
@@ -120,8 +122,11 @@ ENV/
 # ckpt
 *.lock
 
-# data
+# data (large files — use download scripts instead)
 *.parquet
+*.safetensors
+*.bin
+*.gguf
 
 
 # local logs

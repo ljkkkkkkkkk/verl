@@ -152,6 +152,7 @@ class TaskRunner:
             0,
             max_resp_len=config.data.max_response_length,
             overlong_buffer_cfg=config.reward_model.overlong_buffer,
+            length_bonus_cfg=config.reward_model.length_bonus,
         )
 
         # Note that we always use function-based RM for validation
@@ -161,6 +162,7 @@ class TaskRunner:
             1,
             max_resp_len=config.data.max_response_length,
             overlong_buffer_cfg=config.reward_model.overlong_buffer,
+            length_bonus_cfg=config.reward_model.length_bonus,
         )
         resource_pool_manager = ResourcePoolManager(resource_pool_spec=resource_pool_spec, mapping=mapping)
 

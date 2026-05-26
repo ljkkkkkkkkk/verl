@@ -407,7 +407,7 @@ class RLHFDataset(Dataset):
     - Reads into a HuggingFace Dataset and tokenizes prompts.
     - Optionally handles images/videos via a ProcessorMixin.
     - Filters prompts over a max length.
-    - Supports resuming from checkpoints.
+    - Supports resuming from checkpoints-speed-8b-ool.
 
     Args:
         data_files (str or list): Path(s) to Parquet file(s).

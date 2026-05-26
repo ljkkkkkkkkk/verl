@@ -39,7 +39,7 @@ def parse_args():
     base_op_parser.add_argument(
         "--backend", type=str, required=True, choices=["fsdp", "megatron"], help="The backend of the model"
     )
-    base_op_parser.add_argument("--local_dir", type=str, default=None, help="Path to the saved model checkpoints.")
+    base_op_parser.add_argument("--local_dir", type=str, default=None, help="Path to the saved model checkpoints-speed-8b-ool.")
     base_op_parser.add_argument(
         "--tie-word-embedding",
         action="store_true",
@@ -58,7 +58,7 @@ def parse_args():
         "fit into GPU memory during initialization.",
     )
 
-    merge_parser = subparsers.add_parser("merge", parents=[base_op_parser], help="Merge model checkpoints and save.")
+    merge_parser = subparsers.add_parser("merge", parents=[base_op_parser], help="Merge model checkpoints-speed-8b-ool and save.")
     merge_parser.add_argument(
         "--target_dir", default="tmp", type=str, help="Directory to save the merged huggingface model"
     )
@@ -96,7 +96,7 @@ class ModelMergerConfig:
         trust_remote_code (bool): Whether to trust remote code. Defaults to False.
         is_value_model (bool): Whether the model is a value model (currently only Megatron
             supported). Defaults to False.
-        local_dir (Optional[str]): Path to the saved model checkpoints. Defaults to None.
+        local_dir (Optional[str]): Path to the saved model checkpoints-speed-8b-ool. Defaults to None.
         hf_model_config_path (Optional[str]): Path to HuggingFace model configuration files. Defaults to None.
         hf_upload (bool): Whether to upload to HuggingFace (computed automatically). Not for initialization.
         use_cpu_initialization (bool): Whether to use CPU initialization for large models. Defaults to False.
@@ -161,15 +161,15 @@ def generate_config_from_args(args: argparse.Namespace) -> ModelMergerConfig:
 
 class BaseModelMerger(ABC):
     """
-    Abstract base class for merging distributed model checkpoints into HuggingFace format.
+    Abstract base class for merging distributed model checkpoints-speed-8b-ool into HuggingFace format.
 
-    This class provides common functionality for converting model checkpoints from different
+    This class provides common functionality for converting model checkpoints-speed-8b-ool from different
     distributed training backends (FSDP, Megatron) into standard HuggingFace format that
     can be easily loaded and used for inference or further training.
 
     The merger supports two main operations:
-    - merge: Convert and save checkpoints to HuggingFace format
-    - test: Validate merged checkpoints against a reference model
+    - merge: Convert and save checkpoints-speed-8b-ool to HuggingFace format
+    - test: Validate merged checkpoints-speed-8b-ool against a reference model
 
     Args:
         config (ModelMergerConfig): Configuration object containing paths, backend type,

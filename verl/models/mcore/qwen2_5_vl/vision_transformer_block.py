@@ -83,7 +83,7 @@ class Qwen2_5VisionTransformerBlock(TransformerBlock):
         if self.config.recompute_method == "uniform":
             # Uniformly divide the total number of Transformer layers and checkpoint
             # the input activation of each divided chunk.
-            # A method to further reduce memory usage reducing checkpoints.
+            # A method to further reduce memory usage reducing checkpoints-speed-8b-ool.
             layer_idx = 0
             while layer_idx < self.num_layers_per_pipeline_rank:
                 hidden_states, context = checkpoint_handler(

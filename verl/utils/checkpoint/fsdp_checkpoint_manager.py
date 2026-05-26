@@ -174,7 +174,7 @@ class FSDPCheckpointManager(BaseCheckpointManager):
                     logger=logger,
                 )
 
-        # wait for everyone to load checkpoints
+        # wait for everyone to load checkpoints-speed-8b-ool
         torch.distributed.barrier()
 
     def save_checkpoint(self, local_path: str, hdfs_path: str = None, global_step: int = 0, max_ckpt_to_keep=None):
@@ -187,13 +187,13 @@ class FSDPCheckpointManager(BaseCheckpointManager):
           - HF tokenizer/processor and model/config on rank 0
           - optional full HF model under 'huggingface/' if requested
 
-        Rotates old checkpoints, keeping at most `max_ckpt_to_keep`.
+        Rotates old checkpoints-speed-8b-ool, keeping at most `max_ckpt_to_keep`.
 
         Args:
             local_path: Target directory for checkpoint files.
             hdfs_path: Unused (for API compatibility).
             global_step: Current training step (used for bookkeeping).
-            max_ckpt_to_keep: Number of recent checkpoints to retain.
+            max_ckpt_to_keep: Number of recent checkpoints-speed-8b-ool to retain.
         """
         if local_path is None:
             return

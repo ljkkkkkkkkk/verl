@@ -13,22 +13,22 @@
 # limitations under the License.
 
 """
-This script is used to merge huggingface model and test verl checkpoints from FSDP and Megatron backends.
+This script is used to merge huggingface model and test verl checkpoints-speed-8b-ool from FSDP and Megatron backends.
 
-To merge FSDP checkpoints:
+To merge FSDP checkpoints-speed-8b-ool:
 ```sh
 python scripts/legacy_model_merger.py merge \
     --backend fsdp \
-    --local_dir checkpoints/verl_fsdp_gsm8k_examples/qwen2_5_0b5_fsdp_saveload/global_step_1/actor \
+    --local_dir checkpoints-speed-8b-ool/verl_fsdp_gsm8k_examples/qwen2_5_0b5_fsdp_saveload/global_step_1/actor \
     --target_dir /path/to/merged_hf_model
 ```
 
-To merge Megatron checkpoints:
+To merge Megatron checkpoints-speed-8b-ool:
 ```sh
 python scripts/legacy_model_merger.py merge \
     --backend megatron \
     --tie-word-embedding \
-    --local_dir checkpoints/verl_megatron_gsm8k_examples/qwen2_5_0b5_megatron_saveload/global_step_1/actor \
+    --local_dir checkpoints-speed-8b-ool/verl_megatron_gsm8k_examples/qwen2_5_0b5_megatron_saveload/global_step_1/actor \
     --target_dir /path/to/merged_hf_model
 ```
 
@@ -721,7 +721,7 @@ def main():
     base_op_parser.add_argument(
         "--backend", type=str, required=True, choices=["fsdp", "megatron"], help="The backend of the model"
     )
-    base_op_parser.add_argument("--local_dir", type=str, required=True, help="Path to the saved model checkpoints")
+    base_op_parser.add_argument("--local_dir", type=str, required=True, help="Path to the saved model checkpoints-speed-8b-ool")
     base_op_parser.add_argument(
         "--hf_model_path",
         type=str,
@@ -739,7 +739,7 @@ def main():
         help="Whether the model is a value model (currently only Megatron supported)",
     )
 
-    merge_parser = subparsers.add_parser("merge", parents=[base_op_parser], help="Merge model checkpoints and save.")
+    merge_parser = subparsers.add_parser("merge", parents=[base_op_parser], help="Merge model checkpoints-speed-8b-ool and save.")
     merge_parser.add_argument(
         "--target_dir", default="tmp", type=str, help="Directory to save the merged huggingface model"
     )

@@ -20,6 +20,7 @@ This trainer supports model-agonistic model initialization with huggingface
 
 import json
 import os
+import time
 import uuid
 from collections import defaultdict
 from copy import deepcopy
@@ -445,10 +446,18 @@ class RayPPOTrainer:
             if len(v) == n:
                 base_data[k] = v
 
+        def _json_default(o):
+            """Handle non-serializable types for JSON encoding."""
+            if isinstance(o, (np.bool_, np.integer, np.floating)):
+                return o.item()
+            if isinstance(o, np.ndarray):
+                return o.tolist()
+            raise TypeError(f"Object of type {o.__class__.__name__} is not JSON serializable")
+
         lines = []
         for i in range(n):
             entry = {k: v[i] for k, v in base_data.items()}
-            lines.append(json.dumps(entry, ensure_ascii=False))
+            lines.append(json.dumps(entry, ensure_ascii=False, default=_json_default))
 
         with open(filename, "w") as f:
             f.write("\n".join(lines) + "\n")
@@ -789,7 +798,7 @@ class RayPPOTrainer:
                 rm_resource_pool=rm_resource_pool,
             )
 
-    def _save_checkpoint(self):
+    def _save_checkpoint(self, save_optimizer=True):
         from verl.utils.fs import local_mkdir_safe
 
         # path: given_path + `/global_step_{global_steps}` + `/actor`
@@ -820,7 +829,8 @@ class RayPPOTrainer:
         )
 
         self.actor_rollout_wg.save_checkpoint(
-            actor_local_path, actor_remote_path, self.global_steps, max_ckpt_to_keep=max_actor_ckpt_to_keep
+            actor_local_path, actor_remote_path, self.global_steps,
+            max_ckpt_to_keep=max_actor_ckpt_to_keep, save_optimizer=save_optimizer
         )
 
         if self.use_critic:
@@ -1016,6 +1026,14 @@ class RayPPOTrainer:
         # add tqdm
         progress_bar = tqdm(total=self.total_training_steps, initial=self.global_steps, desc="Training Progress")
 
+        # Sub-step progress tracker
+        step_phases = ["gen", "reward", "old_log_prob", "ref", "adv", "update_critic", "update_actor", "testing"]
+        def _log_phase(phase_name, step, phase_start_time=None):
+            elapsed = ""
+            if phase_start_time is not None:
+                elapsed = f" ({time.time() - phase_start_time:.1f}s)"
+            print(f"  [Step {step}] {phase_name}{elapsed}", flush=True)
+
         # we start from step 1
         self.global_steps += 1
         last_val_metrics = None
@@ -1059,13 +1077,20 @@ class RayPPOTrainer:
                 )
 
                 is_last_step = self.global_steps >= self.total_training_steps
+                step_start_time = time.time()
+                print(f"\n{'='*60}", flush=True)
+                print(f"  [Step {self.global_steps}/{self.total_training_steps}] Starting...", flush=True)
+                print(f"{'='*60}", flush=True)
                 with marked_timer("step", timing_raw):
                     # generate a batch
                     with marked_timer("gen", timing_raw, color="red"):
+                        phase_t = time.time()
+                        _log_phase("Rollout generation (gen)", self.global_steps)
                         if not self.async_rollout_mode:
                             gen_batch_output = self.actor_rollout_wg.generate_sequences(gen_batch_output)
                         else:
                             gen_batch_output = self.async_rollout_manager.generate_sequences(gen_batch_output)
+                        _log_phase("Rollout generation (gen) done", self.global_steps, phase_t)
 
                         timing_raw.update(gen_batch_output.meta_info["timing"])
                         gen_batch_output.meta_info.pop("timing", None)
@@ -1115,6 +1140,8 @@ class RayPPOTrainer:
                     batch.meta_info["global_token_num"] = torch.sum(batch.batch["attention_mask"], dim=-1).tolist()
 
                     with marked_timer("reward", timing_raw, color="yellow"):
+                        phase_t = time.time()
+                        _log_phase("Reward computation", self.global_steps)
                         # compute reward model score
                         if self.use_rm and "rm_scores" not in batch.batch.keys():
                             reward_tensor = self.rm_wg.compute_rm_score(batch)
@@ -1126,6 +1153,7 @@ class RayPPOTrainer:
                             )
                         else:
                             reward_tensor, reward_extra_infos_dict = compute_reward(batch, self.reward_fn)
+                        _log_phase("Reward computation done", self.global_steps, phase_t)
 
                     # Operating Mode Selection:
                     # - Bypass mode: Sets old_log_probs = rollout_log_probs (2 policies: π_rollout, π_θ)
@@ -1143,6 +1171,8 @@ class RayPPOTrainer:
                         )
                     else:  # Recompute old_log_probs
                         with marked_timer("old_log_prob", timing_raw, color="blue"):
+                            phase_t = time.time()
+                            _log_phase("Old log_prob computation", self.global_steps)
                             old_log_prob = self.actor_rollout_wg.compute_log_prob(batch)
                             entropys = old_log_prob.batch["entropys"]
                             response_masks = batch.batch["response_mask"]
@@ -1162,17 +1192,21 @@ class RayPPOTrainer:
                                 from verl.utils.debug.metrics import calculate_debug_metrics
 
                                 metrics.update(calculate_debug_metrics(batch))
+                            _log_phase("Old log_prob computation done", self.global_steps, phase_t)
 
                     assert "old_log_probs" in batch.batch, f'"old_log_prob" not in {batch.batch.keys()=}'
 
                     if self.use_reference_policy:
                         # compute reference log_prob
                         with marked_timer(str(Role.RefPolicy), timing_raw, color="olive"):
+                            phase_t = time.time()
+                            _log_phase("Reference log_prob computation", self.global_steps)
                             if not self.ref_in_actor:
                                 ref_log_prob = self.ref_policy_wg.compute_ref_log_prob(batch)
                             else:
                                 ref_log_prob = self.actor_rollout_wg.compute_ref_log_prob(batch)
                             batch = batch.union(ref_log_prob)
+                            _log_phase("Reference log_prob computation done", self.global_steps, phase_t)
 
                     # compute values
                     if self.use_critic:
@@ -1232,7 +1266,10 @@ class RayPPOTrainer:
                     # update critic
                     if self.use_critic:
                         with marked_timer("update_critic", timing_raw, color="pink"):
+                            phase_t = time.time()
+                            _log_phase("Update critic", self.global_steps)
                             critic_output = self.critic_wg.update_critic(batch)
+                            _log_phase("Update critic done", self.global_steps, phase_t)
                         critic_output_metrics = reduce_metrics(critic_output.meta_info["metrics"])
                         metrics.update(critic_output_metrics)
 
@@ -1240,11 +1277,14 @@ class RayPPOTrainer:
                     if self.config.trainer.critic_warmup <= self.global_steps:
                         # update actor
                         with marked_timer("update_actor", timing_raw, color="red"):
+                            phase_t = time.time()
+                            _log_phase("Update actor", self.global_steps)
                             rollout_config = self.config.actor_rollout_ref.rollout
                             batch.meta_info["multi_turn"] = rollout_config.multi_turn.enable
                             # TODO: Make "temperature" single source of truth from generation.
                             batch.meta_info["temperature"] = rollout_config.temperature
                             actor_output = self.actor_rollout_wg.update_actor(batch)
+                            _log_phase("Update actor done", self.global_steps, phase_t)
                         actor_output_metrics = reduce_metrics(actor_output.meta_info["metrics"])
                         metrics.update(actor_output_metrics)
 
@@ -1301,6 +1341,7 @@ class RayPPOTrainer:
 
                 steps_duration = timing_raw["step"]
                 self.max_steps_duration = max(self.max_steps_duration, steps_duration)
+                print(f"  [Step {self.global_steps}] Completed in {steps_duration:.1f}s (total elapsed: {time.time() - step_start_time:.1f}s)", flush=True)
 
                 # training metrics
                 metrics.update(

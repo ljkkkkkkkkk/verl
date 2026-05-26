@@ -34,6 +34,7 @@ class DAPORewardManager(AbstractRewardManager):
         reward_fn_key="data_source",
         max_resp_len=None,
         overlong_buffer_cfg=None,
+        length_bonus_cfg=None,
     ) -> None:
         self.tokenizer = tokenizer
         self.num_examine = num_examine  # the number of batches of decoded responses to print to the console
@@ -41,6 +42,7 @@ class DAPORewardManager(AbstractRewardManager):
         self.reward_fn_key = reward_fn_key
         self.overlong_buffer_cfg = overlong_buffer_cfg
         self.max_resp_len = max_resp_len
+        self.length_bonus_cfg = length_bonus_cfg
 
         if self.overlong_buffer_cfg is not None:
             assert self.max_resp_len is not None, (
@@ -127,6 +129,17 @@ class DAPORewardManager(AbstractRewardManager):
                 if self.overlong_buffer_cfg.log:
                     reward_extra_info["overlong_reward"].append(overlong_reward)
                     reward_extra_info["overlong"].append(overlong_reward < 0)
+
+            # Conservative length bonus: only for correct answers, with diminishing returns
+            if self.length_bonus_cfg is not None and self.length_bonus_cfg.enable:
+                if score > 0:
+                    normalized_len = valid_response_length / self.length_bonus_cfg.target_len
+                    clamped_len = min(normalized_len, self.length_bonus_cfg.max_multiplier)
+                    length_bonus = self.length_bonus_cfg.scale * (clamped_len ** self.length_bonus_cfg.power)
+                    reward += length_bonus
+                    if self.length_bonus_cfg.log:
+                        reward_extra_info["length_bonus"].append(length_bonus)
+                        reward_extra_info["response_len"].append(valid_response_length.item())
 
             reward_tensor[i, valid_response_length - 1] = reward
 

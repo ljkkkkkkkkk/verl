@@ -34,9 +34,9 @@ from .base_model_merger import BaseModelMerger
 
 class FSDPModelMerger(BaseModelMerger):
     """
-    Model merger for FSDP (Fully Sharded Data Parallel) checkpoints.
+    Model merger for FSDP (Fully Sharded Data Parallel) checkpoints-speed-8b-ool.
 
-    This class handles the conversion of FSDP distributed checkpoints into HuggingFace format.
+    This class handles the conversion of FSDP distributed checkpoints-speed-8b-ool into HuggingFace format.
     FSDP shards model parameters across multiple processes, and this merger reconstructs
     the full model by loading and concatenating the sharded parameters from all ranks.
 
@@ -47,17 +47,17 @@ class FSDPModelMerger(BaseModelMerger):
 
     Key features:
     - Automatic detection of world size from checkpoint filenames
-    - Support for DTensor and non-DTensor checkpoints
+    - Support for DTensor and non-DTensor checkpoints-speed-8b-ool
     - Parallel loading of checkpoint shards for efficiency
     - Validation against reference HuggingFace models
 
     Example:
-        To merge FSDP checkpoints:
+        To merge FSDP checkpoints-speed-8b-ool:
         ```python
         config = ModelMergerConfig(
             operation="merge",
             backend="fsdp",
-            local_dir="path/to/fsdp/checkpoints",
+            local_dir="path/to/fsdp/checkpoints-speed-8b-ool",
             target_dir="path/to/output"
         )
         merger = FSDPModelMerger(config)

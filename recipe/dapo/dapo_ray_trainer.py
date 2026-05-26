@@ -16,6 +16,7 @@ FSDP PPO Trainer with Ray-based single controller.
 This trainer supports model-agonistic model initialization with huggingface
 """
 
+import json
 import os
 import uuid
 from collections import defaultdict
@@ -73,6 +74,122 @@ class RayDAPOTrainer(RayPPOTrainer):
 
         return batch
 
+    def _check_gradient_anomaly(self, actor_metrics: dict) -> None:
+        """Check grad_norm for explosion/vanishing and save-ckpt-exit if triggered.
+
+        Two detection modes (can be used together):
+          - Absolute threshold (old): ANOMALY_GRAD_EXPLOSION_THRESHOLD
+          - Ratio-based   (new):      ANOMALY_GRAD_EXPLOSION_RATIO
+            Current grad_norm > historical mean × RATIO  →  triggered.
+            First 10 steps only collect stats, no detection.
+        """
+        grad_norm = actor_metrics.get("actor/grad_norm")
+        if grad_norm is None:
+            return
+
+        # --- Mode A: absolute threshold (existing) ---
+        explosion_threshold = os.environ.get("ANOMALY_GRAD_EXPLOSION_THRESHOLD") or None
+
+        # --- Mode B: ratio-based (new) ---
+        explosion_ratio = os.environ.get("ANOMALY_GRAD_EXPLOSION_RATIO") or None
+
+        if not explosion_threshold and not explosion_ratio:
+            return
+
+        from verl.utils.anomaly_detector import (
+            check_gradient_explosion,
+            check_gradient_explosion_ratio,
+        )
+
+        anomaly_type = None
+        if explosion_threshold is not None and check_gradient_explosion(grad_norm, float(explosion_threshold)):
+            anomaly_type = "grad_explosion"
+        if anomaly_type is None and explosion_ratio is not None and check_gradient_explosion_ratio(grad_norm, float(explosion_ratio)):
+            anomaly_type = "grad_explosion_ratio"
+
+        if anomaly_type is None:
+            return
+
+        metadata = {
+            "grad_norm": grad_norm,
+            "explosion_threshold": explosion_threshold,
+            "explosion_ratio": explosion_ratio,
+        }
+        self._anomaly_save_and_exit(anomaly_type, metadata)
+
+    def _check_reward_anomaly(self, reward_tensor) -> None:
+        """Check mean reward for collapse and trigger save if needed.
+
+        Threshold read from env: ANOMALY_REWARD_COLLAPSE_THRESHOLD
+        Window size from env: ANOMALY_REWARD_COLLAPSE_WINDOW (default 5)
+        """
+        collapse_threshold = os.environ.get("ANOMALY_REWARD_COLLAPSE_THRESHOLD")
+        if not collapse_threshold:
+            return
+
+        collapse_threshold = float(collapse_threshold)
+        seq_rewards = reward_tensor.sum(dim=-1).float()
+        current_mean = float(seq_rewards.mean().item())
+
+        from verl.utils.anomaly_detector import check_reward_collapse
+
+        exp_name = self.config.trainer.get("experiment_name", "default")
+        window_size = int(os.environ.get("ANOMALY_REWARD_COLLAPSE_WINDOW", "5"))
+
+        if check_reward_collapse(exp_name, current_mean, collapse_threshold, window_size):
+            self._anomaly_save_and_exit("reward_collapse", {
+                "current_mean_reward": current_mean,
+                "collapse_threshold": collapse_threshold})
+
+    def _anomaly_save_and_exit(self, anomaly_type: str, metadata: dict) -> None:
+        """Save checkpoint to anomaly subdirectory, print alert, and exit."""
+        import sys as _sys
+
+        original_dir = self.config.trainer.default_local_dir
+        anomaly_dir = os.path.join(original_dir, "anomaly_checkpoints", f"{anomaly_type}_step{self.global_steps}")
+
+        print(f"\n[Anomaly] Saving checkpoint to {anomaly_dir} ...", flush=True)
+        self.config.trainer.default_local_dir = anomaly_dir
+        try:
+            self._save_checkpoint(save_optimizer=False)
+            self._save_accuracy_pruning_state()
+        finally:
+            self.config.trainer.default_local_dir = original_dir
+
+        from verl.utils.anomaly_detector import emit_anomaly_exit
+        emit_anomaly_exit(anomaly_type, anomaly_dir, metadata)
+
+    def _save_accuracy_pruning_state(self):
+        """Persist cumulative accuracy tracking state to JSON."""
+        if not getattr(self, "_accuracy_pruning_enabled", False):
+            return
+        ckpt_dir = self.config.trainer.default_local_dir
+        state_path = os.path.join(ckpt_dir, "accuracy_pruning_state.json")
+        state = {
+            "prompt_correct_rollouts": dict(self._prompt_correct_rollouts),
+            "prompt_total_rollouts": dict(self._prompt_total_rollouts),
+            "solved_prompt_indices": list(self._solved_prompt_indices),
+        }
+        with open(state_path, "w") as f:
+            json.dump(state, f)
+
+    def _load_accuracy_pruning_state(self):
+        """Restore cumulative accuracy tracking state from JSON."""
+        if not getattr(self, "_accuracy_pruning_enabled", False):
+            return
+        ckpt_dir = self.config.trainer.default_local_dir
+        state_path = os.path.join(ckpt_dir, "accuracy_pruning_state.json")
+        if not os.path.exists(state_path):
+            return
+        with open(state_path) as f:
+            state = json.load(f)
+        self._prompt_correct_rollouts = defaultdict(int, {int(k): v for k, v in state["prompt_correct_rollouts"].items()})
+        self._prompt_total_rollouts = defaultdict(int, {int(k): v for k, v in state["prompt_total_rollouts"].items()})
+        self._solved_prompt_indices = set(state["solved_prompt_indices"])
+        print(f"[Accuracy Pruning] Restored state: "
+              f"{len(self._prompt_total_rollouts)} prompts tracked, "
+              f"{len(self._solved_prompt_indices)} pruned")
+
     def fit(self):
         """
         The training loop of PPO.
@@ -96,6 +213,7 @@ class RayDAPOTrainer(RayPPOTrainer):
 
         # load checkpoint before doing anything
         self._load_checkpoint()
+        self._load_accuracy_pruning_state()
 
         # perform validation before training
         # currently, we only support validation using the reward_function.
@@ -131,6 +249,47 @@ class RayDAPOTrainer(RayPPOTrainer):
         batch = None
         num_prompt_in_batch = 0
         num_gen_batches = 0
+
+        # ---- Prompt pruning state (cross-step tracking) ----
+        prune_cfg = self.config.algorithm.filter_groups
+        enable_pruning = getattr(prune_cfg, "prune_solved_prompts", False)
+        pruning_interval = getattr(prune_cfg, "pruning_interval", 10)
+        pruning_min_ratio = getattr(prune_cfg, "pruning_min_correct_ratio", 0.8)
+        prompt_all_correct_count = defaultdict(int)   # dataset_index -> times all-correct
+        prompt_encounter_count = defaultdict(int)       # dataset_index -> times seen
+        solved_prompt_indices = set()
+        self._solved_prompt_indices = solved_prompt_indices  # share ref for persistence
+
+        # ---- Accuracy-based pruning (cumulative tracking) ----
+        enable_accuracy_pruning = getattr(prune_cfg, "prune_by_accuracy", False)
+        self._accuracy_pruning_enabled = enable_accuracy_pruning
+        accuracy_threshold = getattr(prune_cfg, "pruning_accuracy_threshold", 0.9)
+        prompt_correct_rollouts = defaultdict(int)
+        prompt_total_rollouts = defaultdict(int)
+        self._prompt_correct_rollouts = prompt_correct_rollouts
+        self._prompt_total_rollouts = prompt_total_rollouts
+
+        if enable_accuracy_pruning:
+            offline_path = getattr(prune_cfg, "offline_accuracy_path", None)
+            if offline_path is not None and os.path.exists(offline_path):
+                with open(offline_path) as f:
+                    offline_acc = json.load(f)
+                for idx_str, (correct, total) in offline_acc.items():
+                    idx = int(idx_str)
+                    prompt_correct_rollouts[idx] = correct
+                    prompt_total_rollouts[idx] = total
+                # Pre-filter: exclude prompts whose initial accuracy already exceeds threshold
+                pre_filtered = 0
+                for idx in list(prompt_total_rollouts.keys()):
+                    acc = prompt_correct_rollouts[idx] / max(prompt_total_rollouts[idx], 1)
+                    if acc > accuracy_threshold:
+                        solved_prompt_indices.add(idx)
+                        pre_filtered += 1
+                if pre_filtered:
+                    print(f"[Accuracy Pruning] Pre-filtered {pre_filtered} prompts "
+                          f"with initial accuracy > {accuracy_threshold}")
+                print(f"[Accuracy Pruning] Loaded offline accuracy for {len(prompt_total_rollouts)} prompts")
+
         for epoch in range(self.config.trainer.total_epochs):
             for batch_dict in self.train_dataloader:
                 if hasattr(self.actor_rollout_wg, "async_calls_finalize_fn_exec"):
@@ -143,6 +302,25 @@ class RayDAPOTrainer(RayPPOTrainer):
                         if self.config.global_profiler.profile_continuous_steps
                         else curr_step_profile
                     )
+
+                # ---- Filter out solved prompts before rollout ----
+                if enable_pruning and solved_prompt_indices and "index" in batch_dict:
+                    indices = batch_dict["index"]
+                    if hasattr(indices, "tolist"):
+                        indices = indices.tolist()
+                    keep_mask = [i not in solved_prompt_indices for i in indices]
+                    if not all(keep_mask):
+                        n_removed = len(keep_mask) - sum(keep_mask)
+                        # Filter all dict entries to keep only non-solved prompts
+                        for key in list(batch_dict.keys()):
+                            val = batch_dict[key]
+                            if isinstance(val, np.ndarray):
+                                batch_dict[key] = val[keep_mask]
+                            elif isinstance(val, list):
+                                batch_dict[key] = [v for k, v in enumerate(val) if keep_mask[k]]
+                        if n_removed > 0:
+                            print(f"[Step {self.global_steps}] Pruned {n_removed} solved prompts from batch, "
+                                  f"{len(indices) - n_removed} remaining")
 
                 new_batch: DataProto = DataProto.from_single_dict(batch_dict)
                 num_gen_batches += 1
@@ -225,6 +403,28 @@ class RayDAPOTrainer(RayPPOTrainer):
                             )  # TODO: This will be cleared if we use multiple genenration batches
                         else:
                             new_batch.batch["token_level_rewards"] = new_batch.batch["token_level_scores"]
+
+                    # --- Anomaly detection: reward collapse ---
+                    self._check_reward_anomaly(reward_tensor)
+
+                    # ---- Track per-prompt accuracy for pruning ----
+                    if "index" in new_batch.non_tensor_batch and "acc" in new_batch.non_tensor_batch:
+                        indices = new_batch.non_tensor_batch["index"]
+                        accs = new_batch.non_tensor_batch["acc"]
+                        idx2accs = defaultdict(list)
+                        for idx, acc in zip(indices, accs):
+                            idx2accs[idx].append(acc)
+                        # 1) Original binary all-correct tracking
+                        if enable_pruning:
+                            for idx, acc_list in idx2accs.items():
+                                prompt_encounter_count[idx] += 1
+                                if all(a > 0 for a in acc_list):
+                                    prompt_all_correct_count[idx] += 1
+                        # 2) Cumulative accuracy tracking (correct / total rollouts)
+                        if enable_accuracy_pruning:
+                            for idx, acc_list in idx2accs.items():
+                                prompt_correct_rollouts[idx] += sum(1 for a in acc_list if a > 0)
+                                prompt_total_rollouts[idx] += len(acc_list)
 
                     if not self.config.algorithm.filter_groups.enable:
                         batch = new_batch
@@ -344,6 +544,9 @@ class RayDAPOTrainer(RayPPOTrainer):
                         actor_output_metrics = reduce_metrics(actor_output.meta_info["metrics"])
                         metrics.update(actor_output_metrics)
 
+                        # --- Anomaly detection: gradient explosion / vanishing ---
+                        self._check_gradient_anomaly(actor_output_metrics)
+
                     # Log rollout generations if enabled
                     rollout_data_dir = self.config.trainer.get("rollout_data_dir", None)
                     if rollout_data_dir:
@@ -366,6 +569,7 @@ class RayDAPOTrainer(RayPPOTrainer):
                 ):
                     with marked_timer("save_checkpoint", timing_raw, "green"):
                         self._save_checkpoint()
+                    self._save_accuracy_pruning_state()
 
                 with marked_timer("stop_profile", timing_raw):
                     next_step_profile = (
@@ -407,6 +611,45 @@ class RayDAPOTrainer(RayPPOTrainer):
                 progress_bar.update(1)
                 self.global_steps += 1
                 self.gen_steps += 1
+
+                # ---- Periodic prompt pruning ----
+                if enable_pruning and self.global_steps % pruning_interval == 0:
+                    newly_solved = []
+                    for idx in list(prompt_encounter_count.keys()):
+                        if idx in solved_prompt_indices:
+                            continue
+                        total_seen = prompt_encounter_count[idx]
+                        all_correct = prompt_all_correct_count.get(idx, 0)
+                        ratio = all_correct / max(total_seen, 1)
+                        if ratio >= pruning_min_ratio:
+                            solved_prompt_indices.add(idx)
+                            newly_solved.append(idx)
+                    if newly_solved:
+                        print(f"[Step {self.global_steps}] Pruning check: {len(newly_solved)} prompts marked solved "
+                              f"(ratio >= {pruning_min_ratio}). Total solved: {len(solved_prompt_indices)}")
+                    else:
+                        print(f"[Step {self.global_steps}] Pruning check: 0 new solved prompts. "
+                              f"Total solved: {len(solved_prompt_indices)}")
+
+            # ---- End of epoch: accuracy-based pruning ----
+            if enable_accuracy_pruning:
+                newly_pruned = []
+                for idx in list(prompt_total_rollouts.keys()):
+                    if idx in solved_prompt_indices:
+                        continue
+                    acc = prompt_correct_rollouts[idx] / max(prompt_total_rollouts[idx], 1)
+                    if acc > accuracy_threshold:
+                        solved_prompt_indices.add(idx)
+                        newly_pruned.append(idx)
+                if newly_pruned:
+                    print(f"[Epoch {epoch + 1}] Accuracy pruning: {len(newly_pruned)} prompts pruned "
+                          f"(accuracy > {accuracy_threshold}). Total pruned: {len(solved_prompt_indices)}")
+                    for idx in newly_pruned[:5]:
+                        acc = prompt_correct_rollouts[idx] / max(prompt_total_rollouts[idx], 1)
+                        print(f"  prompt {idx}: {prompt_correct_rollouts[idx]}/{prompt_total_rollouts[idx]} = {acc:.3f}")
+                else:
+                    print(f"[Epoch {epoch + 1}] Accuracy pruning: 0 new prompts pruned. "
+                          f"Total pruned: {len(solved_prompt_indices)}")
         # check if last step checkpint exists
         checkpoint_dir = os.path.join(self.config.trainer.default_local_dir, f"global_step_{self.global_steps}")
         if not os.path.exists(checkpoint_dir):
@@ -414,5 +657,6 @@ class RayDAPOTrainer(RayPPOTrainer):
             timing_raw = defaultdict(float)
             with marked_timer("save_checkpoint", timing_raw, "green"):
                 self._save_checkpoint()
+            self._save_accuracy_pruning_state()
             metrics = {f"timing/{k}": v for k, v in timing_raw.items()}
             logger.log(data=metrics, step=self.global_steps)

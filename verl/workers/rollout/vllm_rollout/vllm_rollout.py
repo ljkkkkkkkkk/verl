@@ -82,6 +82,26 @@ if is_version_ge(pkg="vllm", minver="0.7.3"):
     VLLMHijack.hijack()
 
 
+def _is_compressed_tensors_nvfp4_model(vllm_config) -> bool:
+    """Check if the vLLM model uses compressed-tensors NVFP4 quantization."""
+    try:
+        from vllm.model_executor.layers.quantization.compressed_tensors.compressed_tensors import (
+            CompressedTensorsConfig,
+        )
+        return hasattr(vllm_config, "quant_config") and isinstance(vllm_config.quant_config, CompressedTensorsConfig)
+    except ImportError:
+        return False
+
+
+def _is_modelopt_nvfp4_model(vllm_config) -> bool:
+    """Check if the vLLM model uses ModelOpt NVFP4 quantization."""
+    try:
+        from vllm.model_executor.layers.quantization.modelopt import ModelOptNvFp4Config
+        return hasattr(vllm_config, "quant_config") and isinstance(vllm_config.quant_config, ModelOptNvFp4Config)
+    except ImportError:
+        return False
+
+
 def _check_vllm_version_for_sleep_level():
     # https://github.com/vllm-project/vllm/issues/25171
     minver = "0.11.0"
@@ -196,6 +216,30 @@ class vLLMAsyncRollout(BaseRollout):
                 apply_vllm_fp8_patches()
             else:
                 raise ValueError(f"Currently only support fp8 quantization, got: {self.config.quantization.weight_dtype}")
+
+        # Handle QAT (Quantization-Aware Training) configuration for worker-side patches
+        qat_config_dict = getattr(self.config, "qat", {}) or {}
+        if isinstance(qat_config_dict, dict):
+            qat_enabled = qat_config_dict.get("enable", False)
+            qat_config_path = qat_config_dict.get("quantization_config_path", None)
+        else:
+            qat_enabled = getattr(qat_config_dict, "enable", False)
+            qat_config_path = getattr(qat_config_dict, "quantization_config_path", None)
+        if qat_enabled and qat_config_path:
+            import json
+            with open(qat_config_path) as f:
+                qat_quant_config = json.load(f)
+            quant_method = qat_quant_config.get("quant_method", None)
+            if quant_method == "modelopt":
+                # Apply patch before load_model so that process_weights_after_loading
+                # saves _hf_param_meta on the first (dummy) load. This metadata is
+                # required by prepare_modelopt_for_weight_reload in update_weights.
+                # Safe here because vLLMAsyncRollout runs in-process (no subprocess).
+                from verl.utils.modelopt import apply_modelopt_nvfp4_patches
+                apply_modelopt_nvfp4_patches()
+            elif quant_method == "compressed-tensors":
+                from verl.utils.qat import apply_qat_patches
+                apply_qat_patches()
         self.inference_engine = WorkerWrapperBase(vllm_config=self.vllm_config)
         self.inference_engine.init_worker(all_kwargs)
 
@@ -258,6 +302,18 @@ class vLLMAsyncRollout(BaseRollout):
                 # Convert bf16 weights to fp8 format before loading
                 loaded_params = load_quanted_weights(weights, model_runner)
                 logger.info(f"FP8 weights loaded (async), loaded_params: {len(loaded_params)}")
+            elif _is_compressed_tensors_nvfp4_model(model_runner.vllm_config):
+                logger.info("NVFP4 compressed-tensors model detected (async), loading QAT weights")
+                from verl.utils.qat import manual_process_weights_after_loading, prepare_qat_for_load_weights
+                prepare_qat_for_load_weights(model, device=model.device if hasattr(model, "device") else None)
+                model.load_weights(weights)
+                manual_process_weights_after_loading(model)
+                logger.info("NVFP4 compressed-tensors weights loaded (async)")
+            elif _is_modelopt_nvfp4_model(model_runner.vllm_config):
+                logger.info("NVFP4 modelopt model detected (async), loading via modelopt_marlin_direct_update")
+                from verl.utils.modelopt import modelopt_marlin_direct_update
+                modelopt_marlin_direct_update(model, weights)
+                logger.info("NVFP4 modelopt weights loaded (async)")
             else:
                 logger.info("Loading standard weights (non-FP8, async)")
                 model.load_weights(weights)

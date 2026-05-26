@@ -294,7 +294,7 @@ actor_rollout_ref:
     # checkpoint configs
     checkpoint:
 
-      # What to include in saved checkpoints
+      # What to include in saved checkpoints-speed-8b-ool
       # with 'hf_model' you can save whole model as hf format, now only use sharded model checkpoint to save space
       save_contents: ['model', 'optimizer', 'extra']
 
@@ -744,11 +744,11 @@ critic:
   # checkpoint configs
   checkpoint:
 
-    # What to include in saved checkpoints
+    # What to include in saved checkpoints-speed-8b-ool
     # with 'hf_model' you can save whole model as hf format, now only use sharded model checkpoint to save space
     save_contents: ['model', 'optimizer', 'extra']
 
-    # What to include when loading checkpoints
+    # What to include when loading checkpoints-speed-8b-ool
     load_contents: ${critic.checkpoint.save_contents}
 
   # profiler configs
@@ -1062,7 +1062,7 @@ trainer:
   # Number of GPUs per node
   n_gpus_per_node: 8
 
-  # Save frequency (by iteration) for model checkpoints
+  # Save frequency (by iteration) for model checkpoints-speed-8b-ool
   save_freq: -1
 
   # ESI refers to the elastic server instance used during training, similar to the training plan. For example,
@@ -1093,19 +1093,19 @@ trainer:
   # Number of iterations to warm up the critic before updating policy
   critic_warmup: 0
 
-  # Default path to distributed filesystem for saving checkpoints
+  # Default path to distributed filesystem for saving checkpoints-speed-8b-ool
   default_hdfs_dir: null
 
-  # Whether to delete local checkpoints after loading
+  # Whether to delete local checkpoints-speed-8b-ool after loading
   del_local_ckpt_after_load: False
 
-  # Default local directory for saving checkpoints
-  default_local_dir: checkpoints/${trainer.project_name}/${trainer.experiment_name}
+  # Default local directory for saving checkpoints-speed-8b-ool
+  default_local_dir: checkpoints-speed-8b-ool/${trainer.project_name}/${trainer.experiment_name}
 
-  # Maximum number of actor checkpoints to keep
+  # Maximum number of actor checkpoints-speed-8b-ool to keep
   max_actor_ckpt_to_keep: null
 
-  # Maximum number of critic checkpoints to keep
+  # Maximum number of critic checkpoints-speed-8b-ool to keep
   max_critic_ckpt_to_keep: null
 
   # Timeout (in seconds) for Ray worker to wait for registration

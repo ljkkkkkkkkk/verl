@@ -49,7 +49,7 @@ megatron:
   # Whether to enable distributed checkpointing
   use_dist_checkpointing: False
 
-  # Path for distributed checkpoints
+  # Path for distributed checkpoints-speed-8b-ool
   dist_checkpointing_path: null
 
   # distributed checkpointing prefix, e.g. Nemo2 will append prefix 'module.' to the state dict keys

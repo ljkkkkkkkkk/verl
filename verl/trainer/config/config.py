@@ -27,10 +27,10 @@ class CheckpointConfig(BaseConfig):
     The inheritance from BaseConfig provides omegaconf.DictConfig-like interface for a dataclass config.
 
     Args:
-        save_contents (list[str]): What to include in saved checkpoints.
+        save_contents (list[str]): What to include in saved checkpoints-speed-8b-ool.
             Options: 'model', 'optimizer', 'extra', 'hf_model'.
         load_contents (list[str]): Contents to load from checkpoint. Defaults to same as save_contents.
-        async_save (bool): Whether to save checkpoints asynchronously. Only implemented for Megatron as of now.
+        async_save (bool): Whether to save checkpoints-speed-8b-ool asynchronously. Only implemented for Megatron as of now.
     """
 
     save_contents: list[str] = field(default_factory=lambda: ["model", "optimizer", "extra"])

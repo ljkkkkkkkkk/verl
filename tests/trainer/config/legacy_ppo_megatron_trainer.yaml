@@ -43,10 +43,10 @@ actor_rollout_ref:
     gradient_checkpointing_kwargs:
       ## Activation Checkpointing
       activations_checkpoint_method: null # 'uniform', 'block'; not used with 'selective'
-      # 'uniform' divides the total number of transformer layers and checkpoints the input activation of each chunk
-      # 'block' checkpoints the specified number of layers per pipeline stage at the specified granularity
+      # 'uniform' divides the total number of transformer layers and checkpoints-speed-8b-ool the input activation of each chunk
+      # 'block' checkpoints-speed-8b-ool the specified number of layers per pipeline stage at the specified granularity
       activations_checkpoint_granularity: null # 'selective' or 'full'
-      # 'full' will checkpoint the entire transformer layer and 'selective' only checkpoints memory intensive part of attention
+      # 'full' will checkpoint the entire transformer layer and 'selective' only checkpoints-speed-8b-ool memory intensive part of attention
       activations_checkpoint_num_layers: null # not used with 'selective'
     trust_remote_code: False
   actor:
@@ -122,7 +122,7 @@ actor_rollout_ref:
     load_weight: True
     checkpoint:
       async_save: False # save checkpoint asynchronously
-      # What to include in saved checkpoints
+      # What to include in saved checkpoints-speed-8b-ool
       # with 'hf_model' you can save whole model as hf format, now only use sharded model checkpoint to save space
       save_contents: ['model', 'optimizer', 'extra']
       # For more flexibility, you can specify the contents to load from the checkpoint.
@@ -331,7 +331,7 @@ critic:
   loss_agg_mode: ${actor_rollout_ref.actor.loss_agg_mode}
   checkpoint:
     async_save: False # save checkpoint asynchronously
-    # What to include in saved checkpoints
+    # What to include in saved checkpoints-speed-8b-ool
     # with 'hf_model' you can save whole model as hf format, now only use sharded model checkpoint to save space
     save_contents: ['model', 'optimizer', 'extra']
     load_contents: ${critic.checkpoint.save_contents}
@@ -434,7 +434,7 @@ trainer:
   test_freq: -1
   critic_warmup: 0
   default_hdfs_dir: null
-  default_local_dir: checkpoints/${trainer.project_name}/${trainer.experiment_name}
+  default_local_dir: checkpoints-speed-8b-ool/${trainer.project_name}/${trainer.experiment_name}
   max_actor_ckpt_to_keep: null
   max_critic_ckpt_to_keep: null
   # The timeout for ray worker group to wait for the register center to be ready

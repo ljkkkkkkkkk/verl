@@ -13,22 +13,22 @@
 # limitations under the License.
 
 """
-This module is used to merge huggingface model and test verl checkpoints from FSDP and Megatron backends.
+This module is used to merge huggingface model and test verl checkpoints-speed-8b-ool from FSDP and Megatron backends.
 
-To merge FSDP checkpoints:
+To merge FSDP checkpoints-speed-8b-ool:
 ```sh
 python -m verl.model_merger merge \
     --backend fsdp \
-    --local_dir checkpoints/verl_fsdp_gsm8k_examples/qwen2_5_0b5_fsdp_saveload/global_step_1/actor \
+    --local_dir checkpoints-speed-8b-ool/verl_fsdp_gsm8k_examples/qwen2_5_0b5_fsdp_saveload/global_step_1/actor \
     --target_dir /path/to/merged_hf_model
 ```
 
-To merge Megatron checkpoints:
+To merge Megatron checkpoints-speed-8b-ool:
 ```sh
 python -m verl.model_merger merge \
     --backend megatron \
     --tie-word-embedding \
-    --local_dir checkpoints/verl_megatron_gsm8k_examples/qwen2_5_0b5_megatron_saveload/global_step_1/actor \
+    --local_dir checkpoints-speed-8b-ool/verl_megatron_gsm8k_examples/qwen2_5_0b5_megatron_saveload/global_step_1/actor \
     --target_dir /path/to/merged_hf_model
 ```
 
@@ -37,7 +37,7 @@ or use distribtued merge for large models like dpskv3 671B
 ```sh
 torchrun --nproc_per_node 1 --nnodes 8 --node_rank ${RANK} -m verl.model_merger merge\
     --backend megatron \
-    --local_dir ./checkpoints/global_step_1/actor \
+    --local_dir ./checkpoints-speed-8b-ool/global_step_1/actor \
     --target_dir /path/to/merged_hf_model
 ```
 

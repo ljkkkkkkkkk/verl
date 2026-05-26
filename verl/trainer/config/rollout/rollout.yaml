@@ -46,6 +46,19 @@ cudagraph_capture_sizes: null
 # Whether to free engine KVCache after generation.
 free_cache_engine: True
 
+# QAT (Quantization-Aware Training) configuration for rollout inference.
+# When enabled, vLLM loads weights in NVFP4 format instead of BF16.
+# Must match the actor.megatron.qat settings used during training.
+# Set enable: true and quantization_config_path to activate.
+qat:
+  enable: false
+  mode: "w4a16"
+  group_size: 16
+  ignore_patterns:
+    - "lm_head"
+    - "*mlp.gate"
+  quantization_config_path: null
+
 # Quantization configuration for rollout
 # Groups all quantization-related settings (weight quantization and KV cache quantization)
 quantization:

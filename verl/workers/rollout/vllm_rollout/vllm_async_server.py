@@ -82,12 +82,14 @@ class ExternalZeroMQDistributedExecutor(Executor):
         addresses = addresses[dp_rank_local * tp_size : (dp_rank_local + 1) * tp_size]
         self.context = zmq.Context()
         self.sockets = []
+        self._socket_locks = []
         for address in addresses:
             socket = self.context.socket(zmq.REQ)
             if address.startswith("tcp://["):
                 socket.setsockopt(zmq.IPV6, 1)
             socket.connect(address)
             self.sockets.append(socket)
+            self._socket_locks.append(threading.Lock())
 
         kwargs = dict(
             vllm_config=self.vllm_config,
@@ -130,37 +132,46 @@ class ExternalZeroMQDistributedExecutor(Executor):
         del method
 
         message = pickle.dumps((sent_method, args, kwargs or {}))
-        for socket in self.sockets:
-            socket.send(message, zmq.DONTWAIT)
 
         if non_block:
-            # For async execution, return Future objects
+            # Send and recv in the same thread per socket, holding the per-socket
+            # lock for the full round-trip, so concurrent non_block calls cannot
+            # interleave sends on the same REQ socket.
             futures = []
-            for socket in self.sockets:
+            for socket, lock in zip(self.sockets, self._socket_locks):
                 future = Future()
-                
-                def _recv_async(sock, fut):
-                    try:
-                        output = pickle.loads(sock.recv())
-                        if isinstance(output, Exception):
-                            fut.set_exception(output)
-                        else:
-                            fut.set_result(output)
-                    except Exception as e:
-                        fut.set_exception(e)
-                
-                # Start a thread to receive the result asynchronously
-                thread = threading.Thread(target=_recv_async, args=(socket, future))
+
+                def _send_recv(sock, lk, fut, msg):
+                    with lk:
+                        try:
+                            sock.send(msg)
+                            output = pickle.loads(sock.recv())
+                            if isinstance(output, Exception):
+                                fut.set_exception(output)
+                            else:
+                                fut.set_result(output)
+                        except Exception as e:
+                            fut.set_exception(e)
+
+                thread = threading.Thread(target=_send_recv, args=(socket, lock, future, message))
                 thread.daemon = True
                 thread.start()
                 futures.append(future)
 
             return futures
         else:
-            # Blocking execution - maintain backward compatibility with vllm 0.11.0
-            outputs = []
+            # Blocking: acquire all locks, fan-out sends so TP workers start
+            # collective ops simultaneously, then fan-in recvs.
+            for lock in self._socket_locks:
+                lock.acquire()
             for socket in self.sockets:
-                outputs.append(pickle.loads(socket.recv()))
+                socket.send(message, zmq.DONTWAIT)
+            outputs = []
+            for socket, lock in zip(self.sockets, self._socket_locks):
+                try:
+                    outputs.append(pickle.loads(socket.recv()))
+                finally:
+                    lock.release()
 
             for output in outputs:
                 if isinstance(output, Exception):
@@ -267,20 +278,57 @@ class vLLMHttpServerBase:
         )
         logger.info(f"override_generation_config: {override_generation_config}")
         quantization = self.config.quantization.weight_dtype
+        hf_overrides = {}
         if quantization is not None:
             if quantization == "fp8":
-                FP8_BLOCK_QUANT_KWARGS = {
+                fp8_block_quant_kwargs = {
                     "activation_scheme": "dynamic",
                     "fmt": "e4m3",
                     "quant_method": "fp8",
                     "weight_block_size": [128, 128],
                 }
-                fp8_block_quant_kwargs = dict(FP8_BLOCK_QUANT_KWARGS)
                 # Apply vllm fp8 patches
                 # Will remove the patch after vllm support on-the-fly quant for rollout natively.
                 apply_vllm_fp8_patches()
+                hf_overrides["quantization_config"] = fp8_block_quant_kwargs
             else:
                 raise ValueError(f"Currently only support fp8 quantization, got: {quantization}")
+
+        # Handle QAT (Quantization-Aware Training) configuration
+        # QAT takes precedence over weight_dtype when enabled
+        qat_config_dict = getattr(self.config, "qat", {}) or {}
+        if isinstance(qat_config_dict, dict):
+            qat_enabled = qat_config_dict.get("enable", False)
+        else:
+            qat_enabled = getattr(qat_config_dict, "enable", False)
+            qat_config_dict = dict(qat_config_dict) if hasattr(qat_config_dict, "__dict__") else vars(qat_config_dict)
+        if qat_enabled:
+            from verl.utils.qat import QATConfig, load_quantization_config
+
+            qat_config = QATConfig(**{k: v for k, v in qat_config_dict.items() if k in QATConfig.__dataclass_fields__})
+            quantization_config_dict = load_quantization_config(qat_config)
+            quant_method = quantization_config_dict.get("quant_method", None)
+
+            if quant_method == "modelopt":
+                # NOTE: do NOT call apply_modelopt_nvfp4_patches() here.
+                # vLLM's original ModelOptNvFp4LinearMethod.process_weights_after_loading
+                # already handles Marlin repack correctly for the first load.
+                # The patch is only needed for subsequent weight-sync (update_weights),
+                # and is applied there instead. Patching here would corrupt the first load
+                # because vLLM's EngineCore runs in a subprocess that does not inherit
+                # in-process monkey patches.
+                quantization = "modelopt"
+            elif quant_method == "compressed-tensors":
+                from verl.utils.qat import apply_qat_patches
+
+                apply_qat_patches()
+                quantization = "compressed-tensors"
+            else:
+                raise ValueError(f"Unsupported quant_method in QAT config: {quant_method}")
+
+            hf_overrides["quantization_config"] = quantization_config_dict
+            logger.info(f"QAT quantization config injected (quant_method={quant_method})")
+
         args = {
             "dtype": self.config.dtype,
             "load_format": self.config.load_format,
@@ -300,7 +348,7 @@ class vLLMHttpServerBase:
             "seed": self.config.get("seed", 0),
             "override_generation_config": json.dumps(override_generation_config),
             "quantization": quantization,
-            "hf_overrides": {"quantization_config": fp8_block_quant_kwargs} if quantization == "fp8" else None,
+            "hf_overrides": hf_overrides if hf_overrides else None,
             **engine_kwargs,
         }
         
@@ -366,6 +414,10 @@ class vLLMHttpServerBase:
             if isinstance(v, bool):
                 if v:
                     server_args.append(f"--{k}")
+            elif isinstance(v, (list, tuple)):
+                server_args.append(f"--{k}")
+                for item in v:
+                    server_args.append(str(item))
             elif v is not None:
                 server_args.append(f"--{k}")
                 # Use json.dumps for dict to ensure valid JSON format

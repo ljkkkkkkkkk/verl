@@ -17,7 +17,7 @@ Rollout Correction Helper Module
 This module provides a complete pipeline to address **off-policy issues** in RL training,
 including:
 1. Policy mismatch between rollout and training implementations (e.g., vLLM BFloat16 vs FSDP FP32)
-2. Model update staleness (training on trajectories from older checkpoints)
+2. Model update staleness (training on trajectories from older checkpoints-speed-8b-ool)
 3. General distribution shifts between data collection and training
 
 Its core capabilities include computing importance sampling (IS) weights,
@@ -360,7 +360,24 @@ def compute_rollout_correction_weights(
     valid_is_levels = {"token", "sequence"}
     if rollout_is not in valid_is_levels:
         raise ValueError(f"Invalid rollout_is: {rollout_is}. Must be one of {valid_is_levels}.")
-    if rollout_is_threshold <= 0:
+
+    # Validate threshold (can be float or string like "-_2.0" for IcePop)
+    if isinstance(rollout_is_threshold, str):
+        if "_" in rollout_is_threshold:
+            try:
+                parts = rollout_is_threshold.split("_")
+                if parts[0] != "-":
+                    lower = float(parts[0])
+                    if lower <= 0:
+                        raise ValueError(f"rollout_is_threshold lower bound must be positive, got {lower}.")
+                upper = float(parts[1])
+                if upper <= 0:
+                    raise ValueError(f"rollout_is_threshold upper bound must be positive, got {upper}.")
+            except (ValueError, IndexError) as e:
+                raise ValueError(f"Invalid rollout_is_threshold format: {rollout_is_threshold}. Expected '-_upper' (e.g., '-_2.0').") from e
+        else:
+            raise ValueError(f"Invalid rollout_is_threshold string format: {rollout_is_threshold}. Expected '-_upper' (e.g., '-_2.0').")
+    elif rollout_is_threshold <= 0:
         raise ValueError(f"rollout_is_threshold must be positive, got {rollout_is_threshold}.")
 
     # Compute IS weights from log ratio (handles different aggregation levels)
@@ -396,7 +413,16 @@ def compute_rollout_correction_weights(
     )
 
     # Truncate extreme weights (TIS: Truncated Importance Sampling)
-    rollout_is_weights = rollout_is_weights.clamp(max=rollout_is_threshold)
+    # Support IcePop: if threshold is a string like "-_2.0", zero out weights > upper
+    if isinstance(rollout_is_threshold, str) and "_" in rollout_is_threshold:
+        # IcePop: hard trust region, zero out weights > upper (keep weights <= upper)
+        parts = rollout_is_threshold.split("_")
+        upper = float(parts[1])
+        mask = rollout_is_weights <= upper
+        rollout_is_weights = rollout_is_weights * mask.float()
+    else:
+        # TIS: clamp to upper threshold
+        rollout_is_weights = rollout_is_weights.clamp(max=rollout_is_threshold)
 
     # Detach weights to prevent gradient flow (mathematically required by IS theory)
     # IS weights change the measure, not the objective. See §3.2.2 in docs/algo/rollout_corr_math.md
@@ -465,11 +491,22 @@ def compute_is_metrics(
 
     metrics: dict[str, float] = {}
     device: torch.device = rollout_is_weights.device
-    # Default lower threshold (reciprocal of upper threshold)
-    rollout_is_threshold_lower: float = 1.0 / rollout_is_threshold
+
+    # Parse threshold (can be float or string like "-_2.0")
+    if isinstance(rollout_is_threshold, str) and "_" in rollout_is_threshold:
+        parts = rollout_is_threshold.split("_")
+        if parts[0] == "-":
+            rollout_is_threshold_lower = 0.0  # No lower bound
+            rollout_is_threshold_upper = float(parts[1])
+        else:
+            rollout_is_threshold_lower = float(parts[0])
+            rollout_is_threshold_upper = float(parts[1])
+    else:
+        rollout_is_threshold_upper = float(rollout_is_threshold)
+        rollout_is_threshold_lower = 1.0 / rollout_is_threshold_upper
 
     # Precompute log thresholds for accurate checks
-    log_threshold_upper: torch.Tensor = torch.log(torch.tensor(rollout_is_threshold, device=device))
+    log_threshold_upper: torch.Tensor = torch.log(torch.tensor(rollout_is_threshold_upper, device=device))
     log_threshold_lower: torch.Tensor = torch.log(torch.tensor(rollout_is_threshold_lower, device=device))
 
     # Compute metrics based on aggregation level
@@ -494,7 +531,7 @@ def compute_is_metrics(
         metrics["rollout_is_mean"] = verl_F.masked_mean(rollout_is_weights, response_mask).item()
 
         # Fraction of tokens exceeding thresholds
-        rollout_is_above_threshold: torch.Tensor = rollout_is_weights > rollout_is_threshold
+        rollout_is_above_threshold: torch.Tensor = rollout_is_weights > rollout_is_threshold_upper
         rollout_is_below_threshold: torch.Tensor = rollout_is_weights < rollout_is_threshold_lower
         metrics["rollout_is_ratio_fraction_high"] = verl_F.masked_mean(
             rollout_is_above_threshold.float(), response_mask
@@ -512,7 +549,7 @@ def compute_is_metrics(
     mask_count: torch.Tensor = response_mask.sum()
     if mask_count > 1:
         weights_for_std: torch.Tensor = rollout_is_weights.clamp(
-            min=rollout_is_threshold_lower, max=rollout_is_threshold
+            min=rollout_is_threshold_lower, max=rollout_is_threshold_upper
         )
         mean_clamped: torch.Tensor = verl_F.masked_mean(weights_for_std, response_mask)
         rollout_is_var: torch.Tensor = (
@@ -523,7 +560,7 @@ def compute_is_metrics(
         metrics["rollout_is_std"] = 0.0
 
     # Compute Effective Sample Size (ESS) for truncated weights
-    weights_for_ess: torch.Tensor = rollout_is_weights.clamp(min=rollout_is_threshold_lower, max=rollout_is_threshold)
+    weights_for_ess: torch.Tensor = rollout_is_weights.clamp(min=rollout_is_threshold_lower, max=rollout_is_threshold_upper)
     mean_for_ess: torch.Tensor = verl_F.masked_mean(weights_for_ess, response_mask)
     is_weights_normalized: torch.Tensor = weights_for_ess / (mean_for_ess + 1e-8)  # Avoid division by zero
     metrics["rollout_is_eff_sample_size"] = (
@@ -544,7 +581,7 @@ def compute_is_metrics(
         metrics["rollout_is_seq_max_deviation"] = seq_deviation.max().item()
 
         # Fraction of sequences with extreme weights
-        metrics["rollout_is_seq_fraction_high"] = (seq_mean_weights > rollout_is_threshold).float().mean().item()
+        metrics["rollout_is_seq_fraction_high"] = (seq_mean_weights > rollout_is_threshold_upper).float().mean().item()
         metrics["rollout_is_seq_fraction_low"] = (seq_mean_weights < rollout_is_threshold_lower).float().mean().item()
 
     return metrics
@@ -718,7 +755,7 @@ def compute_offpolicy_metrics(
     These metrics help diagnose the off-policy gap between rollout and training policies,
     which can arise from:
     - Policy mismatch (e.g., vLLM BF16 vs FSDP FP32)
-    - Model staleness (training on trajectories from older checkpoints)
+    - Model staleness (training on trajectories from older checkpoints-speed-8b-ool)
     - General distribution shifts
 
     Key metrics:

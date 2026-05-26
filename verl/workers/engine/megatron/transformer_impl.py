@@ -92,6 +92,22 @@ class MegatronEngine(BaseEngine):
         }
         self.weight_converter = None
 
+        # QAT configuration
+        self._qat_config = getattr(self.engine_config, "qat", None)
+        self._qat_enabled = self._qat_config is not None and getattr(self._qat_config, "enable", False)
+        if self._qat_enabled:
+            # W8A8 uses plain TE layers with STE hooks, does not require non-vanilla bridge.
+            # infer_nvfp4 does BF16→NVFP4 export at weight-sync time, no training fake-quant,
+            # so it also works with the default vanilla bridge.
+            # Only W4A16/W4A4 (ModelOpt training fake-quant path) need vanilla_mbridge=False.
+            if self._qat_config.mode not in ("w8a8", "infer_nvfp4") and self.engine_config.vanilla_mbridge:
+                raise ValueError(
+                    "QAT (W4A16/W4A4) requires non-vanilla Megatron bridge. "
+                    "Please set 'use_mbridge=True' and 'vanilla_mbridge=False'. "
+                    "Note: W8A8 QAT and infer_nvfp4 are compatible with the default vanilla_mbridge=True."
+                )
+            logger.info(f"QAT enabled in MegatronEngine: mode={self._qat_config.mode}")
+
     def _init_device_mesh(self):
         # TODO: set different parallelism for actor, critic, ref
         if mpu.is_initialized():
@@ -161,6 +177,13 @@ class MegatronEngine(BaseEngine):
                 provider.variable_seq_lengths = True
                 provider.moe_token_dispatcher_type = "alltoall"
                 provider.moe_router_load_balancing_type = "none"
+
+                # Apply QAT: set quantization layer spec and patch Megatron-Bridge
+                # W8A8 uses standard TE layers with STE hooks, skip ModelOpt patching
+                if self._qat_enabled and self._qat_config.mode != "w8a8":
+                    from verl.utils.modelopt import patch_provider_for_qat
+
+                    patch_provider_for_qat(provider)
 
                 # Apply transformer config overrides
                 for key, value in override_transformer_config.items():
@@ -294,6 +317,20 @@ class MegatronEngine(BaseEngine):
         self._build_tf_config()
 
         self.module = self._build_megatron_module()
+
+        if self._qat_enabled and not self.engine_config.forward_only:
+            if self._qat_config.mode == "w8a8":
+                from verl.utils.fp8_qat import apply_fp8_w8a8_qat_hooks
+
+                self._fp8_qat_hook_handles = apply_fp8_w8a8_qat_hooks(self.module, self._qat_config)
+            elif self._qat_config.mode == "infer_nvfp4":
+                # Inference-only NVFP4: no training fake quantization applied.
+                # BF16→NVFP4 quantization happens at weight-sync time in get_per_tensor_param().
+                pass
+            else:
+                from verl.utils.modelopt import apply_qat_to_modules
+
+                self.module = apply_qat_to_modules(self.module, self._qat_config)
 
         # For forward_only, we don't need optimizer, lr_scheduler, checkpoint_mananager
         if self.engine_config.forward_only:
@@ -439,7 +476,7 @@ class MegatronEngine(BaseEngine):
             local_path: Local filesystem path to save checkpoint.
             hdfs_path: Optional HDFS path to copy checkpoint.
             global_step: Integer training step number for naming.
-            max_ckpt_to_keep: Maximum number of recent checkpoints to retain.
+            max_ckpt_to_keep: Maximum number of recent checkpoints-speed-8b-ool to retain.
         """
         if self._is_offload_param:
             load_megatron_model_to_gpu(self.module, load_grad=True)
@@ -553,6 +590,24 @@ class MegatronEngine(BaseEngine):
                 self.tf_config,
                 self.layer_name_mapping,
             )
+        # QAT: export quantized weights for w4a16/w4a4 modes (training + fake-quant path)
+        if self._qat_enabled and self._qat_config.mode in ["w4a16", "w4a4"]:
+            from verl.utils.modelopt import export_qat_weights
+            logger.info(f"Exporting QAT weights for mode={self._qat_config.mode}")
+            per_tensor_param = export_qat_weights(
+                per_tensor_param,
+                self.module,
+                self._qat_config.mode,
+                self.bridge,
+            )
+        # Inference-only NVFP4: BF16 → NVFP4 on-the-fly, no training fake-quant needed
+        elif self._qat_config is not None and getattr(self._qat_config, "mode", None) == "infer_nvfp4":
+            from verl.utils.modelopt.bf16_to_nvfp4 import Bf16ToNvfp4Exporter
+            ignore = list(getattr(self._qat_config, "ignore_patterns", None) or [])
+            group_size = getattr(self._qat_config, "group_size", 16)
+            logger.info(f"Inference-only NVFP4 export: group_size={group_size}, ignore={ignore}")
+            exporter = Bf16ToNvfp4Exporter(ignore_patterns=ignore, group_size=group_size)
+            per_tensor_param = exporter.wrap_iterator(per_tensor_param)
         # TODO: support megatron LoRA
         return per_tensor_param, None
 

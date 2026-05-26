@@ -162,6 +162,27 @@ def check_and_construct_configs(original_config: dict, cls: type[T]) -> T:
     return cls(**original_config)
 
 
+def _apply_yarn_rope_scaling(hf_config: PretrainedConfig, tfconfig: TransformerConfig) -> TransformerConfig:
+    rope_scaling = getattr(hf_config, "rope_scaling", None) or {}
+    rope_type = rope_scaling.get("rope_type", rope_scaling.get("type", None))
+    if rope_type != "yarn":
+        return tfconfig
+
+    tfconfig.yarn_rotary_scaling_factor = rope_scaling.get("factor", 1.0)
+    tfconfig.yarn_original_max_position_embeddings = rope_scaling.get(
+        "original_max_position_embeddings", hf_config.max_position_embeddings
+    )
+    tfconfig.yarn_beta_fast = rope_scaling.get("beta_fast", 32)
+    tfconfig.yarn_beta_slow = rope_scaling.get("beta_slow", 1)
+    tfconfig.yarn_mscale = rope_scaling.get("mscale", 1.0)
+    tfconfig.yarn_mscale_all_dim = rope_scaling.get("mscale_all_dim", 0.0)
+    tfconfig.yarn_correction_range_round_to_int = rope_scaling.get(
+        "correction_range_round_to_int", True
+    )
+
+    return tfconfig
+
+
 def hf_to_mcore_config_dense(
     hf_config: PretrainedConfig, dtype: torch.dtype, **override_transformer_config_kwargs
 ) -> TransformerConfig:
@@ -179,7 +200,9 @@ def hf_to_mcore_config_dense(
     )
     # override_transformer_config_kwargs as kwargs shall never be none
     args.update(override_transformer_config_kwargs)
-    return check_and_construct_configs(args, TransformerConfig)
+    tfconfig = check_and_construct_configs(args, TransformerConfig)
+    tfconfig = _apply_yarn_rope_scaling(hf_config, tfconfig)
+    return tfconfig
 
 
 def hf_to_mcore_config_qwen2moe(
@@ -213,7 +236,9 @@ def hf_to_mcore_config_qwen2moe(
     )
     # override_transformer_config_kwargs as kwargs shall never be none
     args.update(override_transformer_config_kwargs)
-    return check_and_construct_configs(args, TransformerConfig)
+    tfconfig = check_and_construct_configs(args, TransformerConfig)
+    tfconfig = _apply_yarn_rope_scaling(hf_config, tfconfig)
+    return tfconfig
 
 
 def hf_to_mcore_config_mixtral(
@@ -246,7 +271,9 @@ def hf_to_mcore_config_mixtral(
     )
     # override_transformer_config_kwargs as kwargs shall never be none
     args.update(override_transformer_config_kwargs)
-    return check_and_construct_configs(args, TransformerConfig)
+    tfconfig = check_and_construct_configs(args, TransformerConfig)
+    tfconfig = _apply_yarn_rope_scaling(hf_config, tfconfig)
+    return tfconfig
 
 
 def hf_to_mcore_config_qwen3moe(
@@ -278,7 +305,9 @@ def hf_to_mcore_config_qwen3moe(
     )
     # override_transformer_config_kwargs as kwargs shall never be none
     args.update(override_transformer_config_kwargs)
-    return check_and_construct_configs(args, TransformerConfig)
+    tfconfig = check_and_construct_configs(args, TransformerConfig)
+    tfconfig = _apply_yarn_rope_scaling(hf_config, tfconfig)
+    return tfconfig
 
 
 def hf_to_mcore_config_dpskv3(

@@ -11,10 +11,17 @@ data:
 
 reward_model:
   reward_manager: dapo
-  overlong_buffer: 
+  overlong_buffer:
     enable: False # We try to avoid forgetting to set enable
     len: 0
     penalty_factor: 0.0
+    log: False
+  length_bonus:
+    enable: False
+    scale: 0.1
+    target_len: 8192
+    max_multiplier: 2.0
+    power: 0.5
     log: False
 
 algorithm:
@@ -23,6 +30,9 @@ algorithm:
     enable: False # We try to avoid forgetting to set enable
     metric: null # acc / score / seq_reward / seq_final_reward / ...
     max_num_gen_batches: 0 # Non-positive values mean no upper limit
+    prune_by_accuracy: False
+    pruning_accuracy_threshold: 0.9
+    offline_accuracy_path: null
 
 trainer:
   project_name: verl-dapo

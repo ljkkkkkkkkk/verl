@@ -161,8 +161,10 @@ class RolloutConfig(BaseConfig):
     enforce_eager: bool = True
     cudagraph_capture_sizes: Optional[list] = None
     free_cache_engine: bool = True
-    
-    # Quantization configuration (groups weight and KV cache quantization settings)
+
+    # QAT (Quantization-Aware Training) configuration dict passed from engine config
+    # Contains: enable, mode, quantization_config_path, ignore_patterns, etc.
+    qat: Optional[dict] = None
     quantization: QuantizationConfig = field(default_factory=QuantizationConfig)
     """Quantization configuration for weights and KV cache."""
     

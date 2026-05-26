@@ -22,7 +22,7 @@ from verl.trainer.config import CheckpointConfig
 from .model import HFModelConfig
 from .optimizer import OptimizerConfig
 
-__all__ = ["FSDPEngineConfig", "McoreEngineConfig", "TrainingWorkerConfig"]
+__all__ = ["FSDPEngineConfig", "McoreEngineConfig", "TrainingWorkerConfig", "QATEngineConfig"]
 
 
 @dataclass
@@ -76,6 +76,31 @@ class EngineConfig(BaseConfig):
 
 
 @dataclass
+class QATEngineConfig(BaseConfig):
+    """Configuration for QAT (Quantization-Aware Training) within an engine.
+
+    Args:
+        enable (bool): Whether to enable QAT, default False
+        mode (str): Quantization mode, "w4a16", "w4a4", "w8a8", or "infer_nvfp4", default "w4a16".
+            "w8a8" uses FP8 blockwise fake-quantization (weights + activations) via STE hooks,
+            matching the exact quantization scheme of vLLM rollout.quantization=fp8.
+            "infer_nvfp4" does no training fake-quantization; BF16 weights are converted to NVFP4
+            on-the-fly at each weight-sync step so vLLM can use NVFP4 inference.
+        group_size (int): Group size for blockwise quantization, default 16
+        ignore_patterns (list[str]): Module name patterns to exclude from quantization
+        activation_observer (str): Observer strategy for activation global_scale (W4A4 only)
+        quantization_config_path (Optional[str]): Path to quantization config JSON for vLLM
+    """
+
+    enable: bool = False
+    mode: str = "w4a16"
+    group_size: int = 16
+    ignore_patterns: list[str] = field(default_factory=lambda: ["lm_head", "embed_tokens", "re:.*mlp.gate$"])
+    activation_observer: str = "static_minmax"
+    quantization_config_path: Optional[str] = None
+
+
+@dataclass
 class McoreEngineConfig(EngineConfig):
     """Configuration for Megatron parallelism.
 
@@ -123,6 +148,7 @@ class McoreEngineConfig(EngineConfig):
     use_mbridge: bool = False
     vanilla_mbridge: bool = True
     strategy: str = "megatron"
+    qat: QATEngineConfig = field(default_factory=QATEngineConfig)
 
     def __post_init__(self) -> None:
         super().__post_init__()

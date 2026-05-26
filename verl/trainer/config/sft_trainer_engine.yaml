@@ -46,7 +46,7 @@ data:
 # Checkpoint configuration
 checkpoint:
   _target_: verl.trainer.config.CheckpointConfig
-  # What to include in saved checkpoints
+  # What to include in saved checkpoints-speed-8b-ool
   # with 'hf_model' you can save whole model as hf format, now only use sharded model checkpoint to save space
   save_contents: ["model", "optimizer", "extra"]
 
@@ -54,7 +54,7 @@ checkpoint:
   load_contents: ${checkpoint.save_contents}
 
 trainer:
-  default_local_dir: checkpoints/${trainer.project_name}/${trainer.experiment_name}
+  default_local_dir: checkpoints-speed-8b-ool/${trainer.project_name}/${trainer.experiment_name}
   default_hdfs_dir: null
   project_name: gsm8k-sft
   experiment_name: test
@@ -64,7 +64,7 @@ trainer:
   seed: 1
   save_freq: -1
   test_freq: -1
-  max_ckpt_to_keep: null  # Maximum number of checkpoints to keep, set to null to keep all
+  max_ckpt_to_keep: null  # Maximum number of checkpoints-speed-8b-ool to keep, set to null to keep all
 
   # Resume mode: "auto", "disable", or "resume_path"
   # "auto": resume from last checkpoint if available
