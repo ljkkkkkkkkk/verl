@@ -102,18 +102,27 @@ class Tracking:
             SWANLAB_LOG_DIR = os.environ.get("SWANLAB_LOG_DIR", "swanlog")
             SWANLAB_MODE = os.environ.get("SWANLAB_MODE", "cloud")
             SWANLAB_PROJECT = os.environ.get("SWANLAB_PROJECT", project_name)
+            SWANLAB_RESUME = os.environ.get("SWANLAB_RESUME", None)
+            SWANLAB_RUN_ID = os.environ.get("SWANLAB_RUN_ID", None)
             if SWANLAB_API_KEY:
                 swanlab.login(SWANLAB_API_KEY)  # NOTE: previous login information will be overwritten
 
             if config is None:
                 config = {}  # make sure config is not None, otherwise **config will raise error
-            swanlab.init(
+
+            init_kwargs = dict(
                 project=SWANLAB_PROJECT,
                 experiment_name=experiment_name,
                 config={"FRAMEWORK": "verl", **config},
                 logdir=SWANLAB_LOG_DIR,
                 mode=SWANLAB_MODE,
             )
+            if SWANLAB_RUN_ID:
+                init_kwargs["id"] = SWANLAB_RUN_ID
+            if SWANLAB_RESUME:
+                resume_mode = "allow" if SWANLAB_RESUME.lower() in ("true", "1", "allow") else SWANLAB_RESUME
+                init_kwargs["resume"] = resume_mode
+            swanlab.init(**init_kwargs)
             self.logger["swanlab"] = swanlab
 
         if "vemlp_wandb" in default_backend:

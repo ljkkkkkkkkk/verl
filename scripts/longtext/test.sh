@@ -6,30 +6,32 @@
 # Rollout:  vLLM FP8 (weight + KV cache quantization)
 #
 # Enabled features:
-# 1. Gradient Explosion Auto-Detection
-#    ANOMALY_GRAD_EXPLOSION_RATIO=100:
-#      Step 1~10: collect grad_norm stats only, no detection.
+# 1. Gradient Explosion Auto-Detection (added 2026-05-24) — see
+#    /lianjiakun1/claudemd/method/anomaly_detection.md
+#    ANOMALY_GRAD_EXPLOSION_RATIO=100  means:
+#      Step 1~10: only collect grad_norm stats, no detection.
 #      Step 11+:  current grad_norm > hist_mean × 100 → save
-#                 checkpoint to anomaly_checkpoints/ and exit(0).
+#                 model checkpoint to anomaly_checkpoints/ and exit(0).
+#    Trigger indicates training instability; use saved checkpoint
+#    with grad_hook.md to locate which layer exploded.
 #
-# 2. LongText Prompt — structured ## Solution / Step 1 format,
+# 2. LongText Prompt  — structured ## Solution / Step 1 format,
 #    eliminates ~37% degenerate (1-token) outputs from base model,
 #    median output length +78% vs TIS prompt
 #
-# 3. KV Cache Tuning — max_model_len pinned to prompt+response
+# 3. KV Cache Tuning  — max_model_len & max_num_batched_tokens pinned
+#    to prompt+response, avoids overallocation waste
 #
-# 4. Accuracy-Based Dynamic Pruning — prompts with cumulative
-#    accuracy > 0.9 are permanently removed at each epoch boundary.
+# 4. Accuracy-Based Dynamic Pruning — cumulative per-prompt accuracy
+#    tracked across all rollouts; prompts with accuracy > 0.9 are
+#    permanently removed at each epoch boundary. Initial difficulty
+#    seeded from offline_accuracy.json (base model pre-eval).
+#    Keeps training set in 挑战性分布, maximizing learning efficiency.
 #
-# 5. YaRN RoPE — factor=1.5, extends effective context 32K → 49K
+# 5. YaRN RoPE        — factor=1.5, extends effective context from
+#    32K → 49K via frequency-split interpolation (code changes in
+#    config_converter.py + model_initializer.py)
 # ============================================================
-
-set -e
-
-# ---- Resolve repo root (works from any working directory) ----
-REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-VENV="${VENV:-$REPO_ROOT/venv}"
-
 ray stop --force || true
 pkill -9 ray || true
 pkill -9 python || true
@@ -37,13 +39,14 @@ sleep 2
 pkill -9 ray || true
 pkill -9 python || true
 
+
 TIMESTAMP=$(date +%Y-%m-%d-%H-%M-%S)
 EXP_NAME="dapo-qwen3-8b_base-fp8_linear_kv_longtext-${TIMESTAMP}"
-OUTPUT_DIR="$REPO_ROOT/checkpoints/$EXP_NAME"
-mkdir -p "$OUTPUT_DIR"
+OUTPUT_DIR="/lianjiakun1/verl/checkpoints/$EXP_NAME"
+mkdir -p $OUTPUT_DIR
 
-source "$VENV/bin/activate"
-cd "$REPO_ROOT"
+source /lianjiakun1/verl/lzc_venv/bin/activate
+cd /lianjiakun1/verl/verl
 
 # ---- Environment ----
 export PATH=/usr/local/cuda-12.9/bin:$PATH
@@ -56,16 +59,14 @@ export VLLM_USE_DEEP_GEMM_E8M0=0
 export TORCH_NCCL_AVOID_RECORD_STREAMS=1
 export HYDRA_FULL_ERROR=1
 export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:False
-export PYTHONPATH="$REPO_ROOT:/root/Megatron-LM:$PYTHONPATH"
+export PYTHONPATH=/lianjiakun1/verl/lzc_venv/lib/python3.12/site-packages:/lianjiakun1/verl/verl:/root/Megatron-LM:$PYTHONPATH
 export ANOMALY_GRAD_EXPLOSION_RATIO=100
 
-MODEL_PATH="$REPO_ROOT/models/Qwen3-8B-Base"
-TRAIN_DATA="$REPO_ROOT/data/dataset/deepscaler/dapo-math-17k-longtext.parquet"
-VAL_DATA="$REPO_ROOT/data/dataset/deepscaler/aime24.parquet"
 
 # ---- Sequence length ----
 max_prompt_length=$((1024*2))
 max_response_length=$((1024*20))
+actor_ppo_max_token_len=$(((max_prompt_length + max_response_length) * 2))
 infer_ppo_max_token_len=$(((max_prompt_length + max_response_length) * 2))
 
 # ---- DAPO algorithm parameters ----
@@ -98,11 +99,12 @@ rollout_token_veto_threshold=null
 
 use_dynamic_bsz=True
 
-# ---- YaRN RoPE (context extension 32K → 49K, factor=1.5) ----
-MODEL_CONFIG="$MODEL_PATH/config.json"
+# ---- YaRN RoPE (context extension 32K → 64K, factor=2.0) ----
+MODEL_CONFIG="/lianjiakun1/models/Qwen3-8B-Base/config.json"
+YARN_BAK="${MODEL_CONFIG}.bak"
 if ! grep -q '"rope_type": "yarn"' "$MODEL_CONFIG" 2>/dev/null; then
-    echo "Applying YaRN rope_scaling (factor=1.5) to config.json..."
-    cp "$MODEL_CONFIG" "${MODEL_CONFIG}.bak"
+    echo "Applying YaRN rope_scaling (factor=2.0) to config.json..."
+    cp "$MODEL_CONFIG" "$YARN_BAK"
     python3 -c "
 import json
 with open('$MODEL_CONFIG') as f:
@@ -119,14 +121,14 @@ cfg['rope_scaling'] = {
 }
 with open('$MODEL_CONFIG', 'w') as f:
     json.dump(cfg, f, indent=2)
-print('YaRN applied: factor=1.5, 32K -> 49K')
+print('YaRN applied: factor=2.0, 32K → 64K')
 "
 fi
 
 PYTHONUNBUFFERED=1 python3 -m recipe.dapo.main_dapo \
     --config-name='dapo_megatron_trainer.yaml' \
-    data.train_files="$TRAIN_DATA" \
-    data.val_files="$VAL_DATA" \
+    data.train_files=/lianjiakun1/data/dataset/deepscaler/dapo-math-17k-longtext.parquet \
+    data.val_files=/lianjiakun1/data/dataset/deepscaler/aime24.parquet \
     data.train_batch_size=32 \
     data.gen_batch_size=96 \
     data.max_prompt_length=${max_prompt_length} \
@@ -143,13 +145,14 @@ PYTHONUNBUFFERED=1 python3 -m recipe.dapo.main_dapo \
     algorithm.filter_groups.max_num_gen_batches=${max_num_gen_batches} \
     algorithm.filter_groups.prune_by_accuracy=True \
     algorithm.filter_groups.pruning_accuracy_threshold=0.9 \
+    algorithm.filter_groups.offline_accuracy_path=/lianjiakun1/data/offline_accuracy.json \
     algorithm.rollout_correction.rollout_is=${rollout_is} \
     algorithm.rollout_correction.rollout_is_threshold=${rollout_is_threshold} \
     algorithm.rollout_correction.rollout_rs=${rollout_rs} \
     algorithm.rollout_correction.rollout_rs_threshold=${rollout_rs_threshold} \
     algorithm.rollout_correction.rollout_rs_threshold_lower=${rollout_rs_threshold_lower} \
     algorithm.rollout_correction.rollout_token_veto_threshold=${rollout_token_veto_threshold} \
-    actor_rollout_ref.model.path="$MODEL_PATH" \
+    actor_rollout_ref.model.path=/lianjiakun1/models/Qwen3-8B-Base \
     actor_rollout_ref.actor.use_kl_loss=${use_kl_loss} \
     actor_rollout_ref.actor.kl_loss_coef=${kl_loss_coef} \
     actor_rollout_ref.actor.clip_ratio_low=${clip_ratio_low} \
@@ -199,7 +202,7 @@ PYTHONUNBUFFERED=1 python3 -m recipe.dapo.main_dapo \
     trainer.val_before_train=False \
     trainer.n_gpus_per_node=4 \
     trainer.nnodes=1 \
-    trainer.save_freq=100 \
+    trainer.save_freq=50 \
     trainer.test_freq=5 \
     trainer.total_epochs=100 \
     trainer.total_training_steps=500 \
@@ -209,4 +212,4 @@ PYTHONUNBUFFERED=1 python3 -m recipe.dapo.main_dapo \
     +trainer.validation_data_dir="${OUTPUT_DIR}/validation" \
     trainer.project_name='dapo-longtext-8b' \
     trainer.experiment_name=$EXP_NAME \
-    2>&1 | tee "$OUTPUT_DIR/verl_result.log"
+    2>&1 | tee $OUTPUT_DIR/verl_result.log
