@@ -18,6 +18,8 @@ from enum import Enum
 import torch
 from tensordict.tensorclass import NonTensorData
 
+from verl.utils.tensordict_utils import nested_tensor_from_tensor_list
+
 
 class DatasetPadMode(str, Enum):
     """Padding mode for dataset"""
@@ -61,16 +63,18 @@ class SFTTensorCollator:
 
         final_batch = {}
 
-        tensor_keys = [key for key in batch[0].keys() if isinstance(batch[0][key], torch.Tensor)]
-        multi_modal_keys = {"pixel_values", "image_grid_thw", "pixel_values_videos", "video_grid_thw"}
+        tensor_keys = set().union(*(d.keys() for d in batch))
 
         # Handle tensor values by creating a NestedTensor.
         for key in tensor_keys:
-            if key in multi_modal_keys:
+            if isinstance(batch[0][key], torch.Tensor):
+                tensors = [item[key] for item in batch]
+                if tensors[0].dim() >= 2:
+                    final_batch[key] = nested_tensor_from_tensor_list(tensors)
+                else:
+                    final_batch[key] = torch.nested.as_nested_tensor(tensors, layout=torch.jagged)
+            else:
                 tensors = [NonTensorData(item.get(key)) for item in batch]
                 final_batch[key] = torch.stack(tensors, dim=0)
-            else:
-                tensors = [item[key] for item in batch]
-                final_batch[key] = torch.nested.as_nested_tensor(tensors, layout=torch.jagged)
 
         return final_batch
